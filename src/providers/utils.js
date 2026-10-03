@@ -39,11 +39,25 @@ export async function postJson(label, url, headers, body) {
   const response = await fetch(url, {
     method: 'POST',
     headers,
-    body: JSON.stringify(body)
+    body: JSON.stringify(body),
+    signal: currentAbort ? currentAbort.signal : undefined
   });
   if (!response.ok) {
     const detail = await response.text().catch(() => '');
     throw new Error(`API request failed: ${response.status} ${response.statusText} ${detail}`.trim());
   }
   return response.json();
+}
+
+// Abort plumbing: lets the batch cancel button kill in-flight LLM requests
+// immediately instead of waiting for them to time out.
+let currentAbort = null;
+
+export function armAbort() {
+  currentAbort = new AbortController();
+  return currentAbort;
+}
+
+export function triggerAbort() {
+  if (currentAbort) currentAbort.abort();
 }

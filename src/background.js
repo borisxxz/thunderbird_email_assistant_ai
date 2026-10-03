@@ -1,4 +1,5 @@
 import { analyzeMessage } from './core/processor.js';
+import { armAbort, triggerAbort } from './providers/utils.js';
 import { DEFAULTS, FAILED_TAG } from './core/config.js';
 import { ensureTagsExist } from './core/tags.js';
 import { getLanguage, t } from './core/i18n.js';
@@ -109,6 +110,7 @@ async function runAnalysis(messages, notify) {
     catalog: await tagCatalog()
   };
   if (notify) notifyBasic(t('notifyStart', { count: messages.length }));
+  armAbort();
 
   const concurrency = await batchConcurrency();
   let next = 0;
@@ -126,6 +128,7 @@ async function runAnalysis(messages, notify) {
         if (result) item.tags = [...result.tagKeys];
         else reason = 'LLM analysis failed';
       } catch (error) {
+        if (batch.cancelRequested) break; // aborted on purpose — not a failure
         console.error("Email Assistant: Batch error for message ID:", m.id, error);
         reason = String(error.message || error).slice(0, 120);
       }
@@ -428,7 +431,10 @@ messenger.runtime.onMessage.addListener((msg) => {
     case 'ea.batch.status':
       return Promise.resolve(batchStatus());
     case 'ea.batch.cancel':
-      if (['analyzing', 'applying'].includes(batch.phase)) batch.cancelRequested = true;
+      if (['analyzing', 'applying'].includes(batch.phase)) {
+        batch.cancelRequested = true;
+        triggerAbort(); // kill in-flight LLM requests right away
+      }
       else if (batch.phase === 'reviewing') batch = { ...batch, phase: 'idle', reviewItems: [] };
       return Promise.resolve(batchStatus());
     case 'ea.batch.reset':
