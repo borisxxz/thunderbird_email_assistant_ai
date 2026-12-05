@@ -1,6 +1,20 @@
 // Release notes shown once after an upgrade. Add an entry for each version;
 // the changelog window reads the entry matching the running manifest version.
 export const CHANGELOG = {
+  '0.0.28': {
+    en: [
+      'Fixed multi-page selection truncation when more than one page of messages is selected.',
+      'Fixed post-move tag re-application (uses folderId and skips Move-only mode and non-tagging accounts like QQ/Gmail).',
+      'Translation now uses a dedicated system prompt instead of the summary prompt; batch analysis now surfaces real provider error messages.',
+      'Fixed missing SVG icon shapes (eye/error/lock), duplicate tag-chip clicks, multi-part MIME body merging, and GitHub Release zip update channel.'
+    ],
+    'zh-CN': [
+      '修复选中超过一页邮件时被静默截断的问题。',
+      '修复移动后补打标签（改用 folderId，且「仅移动」模式及 QQ/Gmail 跳过打标账户不再误补标签）。',
+      '邮件翻译改用独立 system prompt（不再与摘要提示词冲突）；批量分析现在透传真实错误原因。',
+      '修复部分 SVG 图标图形缺失（眼睛/错误/锁）、摘要建议标签重复点击、多段 MIME 正文覆盖与 GitHub Release zip 更新源配置。'
+    ]
+  },
   '0.0.27': {
     en: [
       'Corrected the minimum supported Thunderbird version to 121 — releases 0.0.24-0.0.26 wrongly declared 102.',
