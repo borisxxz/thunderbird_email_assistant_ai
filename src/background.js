@@ -311,7 +311,7 @@ async function reapplyTagsAtDestination(item, hmid, destId) {
   if (!hmid || !item.tags || !item.tags.length) return;
   try {
     const found = await withTimeout(
-      messenger.messages.query({ folder: destId, headerMessageId: hmid }),
+      messenger.messages.query({ folderId: destId, headerMessageId: hmid }),
       10000, 'Relocate query');
     const list = found && found.messages;
     if (!list || !list.length) return;
@@ -451,10 +451,14 @@ async function applyReview(items, analysisStats = null) {
         try {
           await withTimeout(messenger.messages.move([item.id], destId), IMAP_TIMEOUT, "Move");
         } catch (error) {
-          if (await messageGone(item.id)) { await reapplyTagsAtDestination(item, hmid, destId); myBatch.moved += 1; return; }
+          if (await messageGone(item.id)) {
+            if (doTag && item.tagApplied) await reapplyTagsAtDestination(item, hmid, destId);
+            myBatch.moved += 1;
+            return;
+          }
           throw error;
         }
-        await reapplyTagsAtDestination(item, hmid, destId);
+        if (doTag && item.tagApplied) await reapplyTagsAtDestination(item, hmid, destId);
         await sleep(IMAP_DELAY);
         checkCancel();
         myBatch.moved += 1;

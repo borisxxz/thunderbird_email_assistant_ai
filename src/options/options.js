@@ -361,9 +361,10 @@ function renderProviderPanel() {
     const rawTemp = advFields[1].input.value.trim();
     const rawTokens = advFields[2].input.value.trim();
     const attempts = parseInt(advFields[3].input.value, 10);
+    const parsedTemp = parseFloat(rawTemp);
     return {
       concurrency: Number.isFinite(conc) ? Math.min(8, Math.max(1, conc)) : DEFAULTS.concurrency,
-      temperature: rawTemp === '' ? null : Math.min(2, Math.max(0, parseFloat(rawTemp))),
+      temperature: rawTemp === '' || !Number.isFinite(parsedTemp) ? null : Math.min(2, Math.max(0, parsedTemp)),
       maxTokens: rawTokens === '' ? null : Math.max(1, parseInt(rawTokens, 10) || 0) || null,
       maxAttempts: Number.isFinite(attempts) ? Math.min(10, Math.max(1, attempts)) : DEFAULTS.maxAttempts
     };

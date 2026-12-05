@@ -25,10 +25,10 @@ jobs:
 
       - name: Lint
         continue-on-error: true  # newer web-ext treats Thunderbird-only permissions as errors
-        run: npx web-ext lint --ignore-files "src/" "node_modules/" "package.json" "package-lock.json" "webpack.config.js" "build.bash" "doc/"
+        run: npx web-ext lint --ignore-files "src/" "node_modules/" "package.json" "package-lock.json" "webpack.config.js" "build.bash" "doc/" "scripts/"
 
       - name: Package zip
-        run: npx web-ext build --ignore-files "src/" "node_modules/" "package.json" "package-lock.json" "webpack.config.js" "build.bash" "doc/"
+        run: npx web-ext build --ignore-files "src/" "node_modules/" "package.json" "package-lock.json" "webpack.config.js" "build.bash" "doc/" "scripts/"
 
       - name: Read version
         id: ver
@@ -51,9 +51,11 @@ jobs:
 
           sed -i "s|https://github.com/${REPO}/releases/latest/download/updates.json|https://cnb.cool/${CNB_REPO}/-/git/raw/main/updates-cnb.json|" ../manifest.json
           cd ..
-          npx web-ext build --overwrite-dest --ignore-files "src/" "node_modules/" "package.json" "package-lock.json" "webpack.config.js" "build.bash" "doc/"
+          npx web-ext build --overwrite-dest --ignore-files "src/" "node_modules/" "package.json" "package-lock.json" "webpack.config.js" "build.bash" "doc/" "scripts/"
           cd web-ext-artifacts
           cp "$ZIP" "email_assistant-${VER}-cnb.xpi"
+          # Restore the GitHub-flavored zip so GitHub Release's .zip keeps the GitHub update_url.
+          cp "email_assistant-${VER}-github.xpi" "$ZIP"
 
           cat > updates.json <<EOF
           {

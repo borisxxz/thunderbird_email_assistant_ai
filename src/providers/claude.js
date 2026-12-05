@@ -51,11 +51,11 @@ async function analyze(settings, structuredData, customTags) {
   } catch (error) {
     if (isAbortError(error)) throw error;
     console.error(`Claude Error (URL: ${cfg.baseUrl}, model: ${cfg.model}):`, error);
-    return null;
+    throw error;
   }
 }
 
-async function summarize(settings, prompt) {
+async function summarize(settings, prompt, systemPrompt = SYSTEM_PROMPT_SUMMARY) {
   const cfg = config(settings);
   if (!cfg.apiKey) {
     console.error("Claude Error: API key is not set.");
@@ -68,7 +68,7 @@ async function summarize(settings, prompt) {
       model: cfg.model,
       max_tokens: gen.maxTokens !== undefined ? gen.maxTokens : 2048,
       ...(gen.temperature !== undefined && { temperature: gen.temperature }),
-      system: SYSTEM_PROMPT_SUMMARY,
+      system: systemPrompt,
       messages: [{ role: "user", content: prompt }]
     });
     return contentText(result);

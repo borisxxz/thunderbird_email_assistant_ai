@@ -11,10 +11,10 @@ export function findEmailParts(parts) {
       part.parts.forEach(recurse);
       return;
     }
-    if (part.contentType === 'text/plain' && !part.isAttachment) {
-      textBody = part.body;
-    } else if (part.contentType === 'text/html' && !part.isAttachment) {
-      htmlBody = part.body;
+    if (part.contentType === 'text/plain' && !part.isAttachment && part.body) {
+      textBody = textBody ? `${textBody}\n${part.body}` : part.body;
+    } else if (part.contentType === 'text/html' && !part.isAttachment && part.body) {
+      htmlBody = htmlBody ? `${htmlBody}\n${part.body}` : part.body;
     } else if (part.isAttachment || part.name) {
       attachments.push({
         name: part.name,

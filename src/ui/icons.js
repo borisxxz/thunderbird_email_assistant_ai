@@ -6,7 +6,8 @@ function svgIcon(shapes, viewBox = '0 0 16 16') {
   svg.setAttribute('aria-hidden', 'true');
 
   for (const shape of shapes) {
-    const node = document.createElementNS(NS, shape.tag || 'path');
+    const tag = shape.tag || (shape.rect ? 'rect' : shape.circle ? 'circle' : 'path');
+    const node = document.createElementNS(NS, tag);
     if (shape.d) node.setAttribute('d', shape.d);
     if (shape.rect) {
       node.setAttribute('x', shape.rect[0]);

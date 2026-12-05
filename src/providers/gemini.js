@@ -52,11 +52,11 @@ async function analyze(settings, structuredData, customTags) {
   } catch (error) {
     if (isAbortError(error)) throw error;
     console.error(`Gemini Error (URL: ${cfg.baseUrl}, model: ${cfg.model}):`, error);
-    return null;
+    throw error;
   }
 }
 
-async function summarize(settings, prompt) {
+async function summarize(settings, prompt, systemPrompt = SYSTEM_PROMPT_SUMMARY) {
   const cfg = config(settings);
   if (!checkConfig(cfg)) return null;
   const gen = genParams(settings);
@@ -66,7 +66,7 @@ async function summarize(settings, prompt) {
 
   try {
     const result = await postJson('Gemini', apiUrl(cfg), headers(cfg.apiKey), {
-      systemInstruction: { parts: [{ text: SYSTEM_PROMPT_SUMMARY }] },
+      systemInstruction: { parts: [{ text: systemPrompt }] },
       contents: [{ parts: [{ text: prompt }] }],
       generationConfig: generation
     });

@@ -86,11 +86,11 @@ async function analyze(settings, structuredData, customTags) {
   } catch (error) {
     if (isAbortError(error)) throw error;
     console.error(`OpenAI Error (URL: ${cred.baseUrl}, model: ${cred.model}):`, error);
-    return null;
+    throw error;
   }
 }
 
-async function summarize(settings, prompt) {
+async function summarize(settings, prompt, systemPrompt = SYSTEM_PROMPT_SUMMARY) {
   const cred = credentials(settings);
   if (!checkConfig(cred)) return null;
   const gen = genParams(settings);
@@ -98,7 +98,7 @@ async function summarize(settings, prompt) {
   try {
     const result = await postJson('OpenAI', `${cred.baseUrl}/responses`, headers(cred.apiKey), {
       model: cred.model,
-      instructions: SYSTEM_PROMPT_SUMMARY,
+      instructions: systemPrompt,
       input: prompt,
       store: false,
       ...(gen.temperature !== undefined && { temperature: gen.temperature }),

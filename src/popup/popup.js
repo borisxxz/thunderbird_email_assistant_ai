@@ -190,9 +190,11 @@ function renderReview() {
     subject.title = subject.textContent;
     row.appendChild(subject);
 
-    const target = item.tags
-      .map(key => reviewCatalog[key])
-      .find(meta => meta && !meta.moveNone && (meta.folderId || meta.folderAuto));
+    const target = batchAction === 'tag'
+      ? null
+      : item.tags
+        .map(key => reviewCatalog[key])
+        .find(meta => meta && !meta.moveNone && (meta.folderId || meta.folderAuto));
     if (target) {
       const moveLine = document.createElement('div');
       moveLine.className = 'ea-review-item__move';
@@ -357,11 +359,11 @@ async function scanSelectionHere() {
   if (!tabs.length) tabs = await messenger.mailTabs.query({});
   if (!tabs.length) return [];
 
-  const list = await messenger.mailTabs.getSelectedMessages(tabs[0].id);
+  let list = await messenger.mailTabs.getSelectedMessages(tabs[0].id);
   if (!list) return [];
 
   const messages = [...(list.messages || [])];
-  while (list.id) {
+  while (list && list.id) {
     try {
       list = await messenger.messages.continueList(list.id);
       messages.push(...(list.messages || []));
@@ -461,8 +463,10 @@ $('btn-apply').addEventListener('click', async () => {
     .filter(({ item }) => !item.failed)
     .map(({ item, n }) => ({ id: item.id, subject: item.subject, tags: item.tags, n }));
   closeTagMenu();
+  $('btn-apply').disabled = true;
   reviewData = null;
   inReview = false;
+  schedulePoll(200);
   await send({ type: 'ea.batch.apply', items });
   schedulePoll(200);
 });
