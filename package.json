@@ -10,9 +10,10 @@
     "url": "https://github.com/borisxxz/thunderbird_email_assistant_ai.git"
   },
   "scripts": {
-    "build": "webpack && web-ext build --overwrite-dest --ignore-files \"src/\" \"node_modules/\" \"package.json\" \"package-lock.json\" \"webpack.config.js\" \"build.bash\" \"doc/\" \"scripts/\"",
+    "test": "node --test test/*.test.mjs",
+    "build": "webpack && web-ext build --overwrite-dest --ignore-files \"src/\" \"node_modules/\" \"package.json\" \"package-lock.json\" \"webpack.config.js\" \"build.bash\" \"doc/\" \"scripts/\" \"test/\" \"updates-cnb.json\"",
     "bundle": "webpack",
-    "package": "web-ext build --overwrite-dest --ignore-files \"src/\" \"node_modules/\" \"package.json\" \"package-lock.json\" \"webpack.config.js\" \"build.bash\" \"doc/\" \"scripts/\""
+    "package": "web-ext build --overwrite-dest --ignore-files \"src/\" \"node_modules/\" \"package.json\" \"package-lock.json\" \"webpack.config.js\" \"build.bash\" \"doc/\" \"scripts/\" \"test/\" \"updates-cnb.json\""
   },
   "devDependencies": {
     "web-ext": "^8.8.0",
