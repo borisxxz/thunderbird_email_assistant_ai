@@ -57,11 +57,11 @@ export function createOpenAICompatAdapter(providerKey) {
     } catch (error) {
       if (isAbortError(error)) throw error;
       console.error(`${label} Error (URL: ${cred.baseUrl}, model: ${cred.model}):`, error);
-      return null;
+      throw error;
     }
   }
 
-  async function summarize(settings, prompt) {
+  async function summarize(settings, prompt, systemPrompt = SYSTEM_PROMPT_SUMMARY) {
     const cred = credentials(settings);
     if (!checkConfig(cred)) return null;
     const gen = genParams(settings);
@@ -70,7 +70,7 @@ export function createOpenAICompatAdapter(providerKey) {
       const result = await postJson(label, `${cred.baseUrl}/chat/completions`, headers(cred.apiKey), {
         model: cred.model,
         messages: [
-          { role: "system", content: SYSTEM_PROMPT_SUMMARY },
+          { role: "system", content: systemPrompt },
           { role: "user", content: prompt }
         ],
         ...(gen.temperature !== undefined && { temperature: gen.temperature }),

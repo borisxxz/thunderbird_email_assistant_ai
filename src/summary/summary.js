@@ -1,4 +1,4 @@
-import { DEFAULTS, providerSettings } from '../core/config.js';
+import { DEFAULTS, SYSTEM_PROMPT_TRANSLATE, providerSettings } from '../core/config.js';
 import { findEmailParts } from '../core/analysis.js';
 import { buildSummaryPrompt } from '../core/summary.js';
 import { PROVIDER_ENGINES } from '../providers/index.js';
@@ -69,6 +69,7 @@ function renderChips() {
     chip.appendChild(document.createTextNode(tag.name));
 
     chip.addEventListener('click', async () => {
+      if (chip.classList.contains('is-applied')) return;
       chip.classList.add('is-applied');
       const check = icons.check();
       check.classList.add('ea-chip__check');
@@ -140,7 +141,7 @@ async function doTranslate() {
       emailBody.length > 24000 ? emailBody.substring(0, 24000) + '\n…[truncated]' : emailBody,
       '--- EMAIL END ---'
     ].join('\n');
-    const result = await withTimeout(engine.summarize(cachedSettings, prompt), 120000);
+    const result = await withTimeout(engine.summarize(cachedSettings, prompt, SYSTEM_PROMPT_TRANSLATE), 120000);
     if (!result) throw new Error('empty translation');
     text.textContent = result;
   } catch (err) {
@@ -161,7 +162,7 @@ function withTimeout(promise, ms) {
   ]);
 }
 
-async function runSummary() {
+async function runSummary(preloadedFull = null) {
   setPhase('loading');
   $('sum-copy').classList.remove('is-copied');
 
@@ -184,7 +185,7 @@ async function runSummary() {
     const engine = PROVIDER_ENGINES[settings.provider];
     if (!engine) throw new Error(`No engine for provider: ${settings.provider}`);
 
-    const full = await messenger.messages.getFull(Number(messageId));
+    const full = preloadedFull || await messenger.messages.getFull(Number(messageId));
     const { body, attachments } = findEmailParts(full.parts);
     const structured = { headers: full.headers, body, attachments };
     emailBody = body;
@@ -215,20 +216,21 @@ document.addEventListener('DOMContentLoaded', async () => {
   currentLang = await getLanguage();
   applyTexts();
 
+  let initialFull = null;
   try {
-    const full = await messenger.messages.getFull(Number(messageId));
-    $('sum-subject').textContent = (full.headers.subject && full.headers.subject[0]) || '(no subject)';
-    const { name, addr } = parseFromHeader(full.headers.from && full.headers.from[0]);
+    initialFull = await messenger.messages.getFull(Number(messageId));
+    $('sum-subject').textContent = (initialFull.headers.subject && initialFull.headers.subject[0]) || '(no subject)';
+    const { name, addr } = parseFromHeader(initialFull.headers.from && initialFull.headers.from[0]);
     $('sum-from-name').textContent = name;
     $('sum-from-addr').textContent = addr;
   } catch {
     $('sum-subject').textContent = '';
   }
 
-  runSummary();
+  runSummary(initialFull);
 });
 
-$('sum-retry').addEventListener('click', runSummary);
+$('sum-retry').addEventListener('click', () => runSummary());
 $('sum-translate').addEventListener('click', doTranslate);
 $('sum-settings').addEventListener('click', () => messenger.runtime.openOptionsPage());
 $('sum-close').addEventListener('click', () => window.close());

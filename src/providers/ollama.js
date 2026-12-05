@@ -35,11 +35,11 @@ async function analyze(settings, structuredData, customTags) {
   } catch (error) {
     if (isAbortError(error)) throw error;
     console.error(`Ollama Error (URL: ${baseUrl}, model: ${model}):`, error);
-    return null;
+    throw error;
   }
 }
 
-async function summarize(settings, prompt) {
+async function summarize(settings, prompt, systemPrompt = SYSTEM_PROMPT_SUMMARY) {
   const { baseUrl, model } = config(settings);
   const gen = genParams(settings);
   const options = {};
@@ -49,7 +49,7 @@ async function summarize(settings, prompt) {
   try {
     const result = await postJson('Ollama', endpoint(baseUrl), { 'Content-Type': 'application/json' }, {
       model,
-      prompt: `${SYSTEM_PROMPT_SUMMARY}\n\n${prompt}`,
+      prompt: `${systemPrompt}\n\n${prompt}`,
       stream: false,
       ...(Object.keys(options).length ? { options } : {})
     });

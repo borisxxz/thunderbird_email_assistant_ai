@@ -10,9 +10,9 @@
     "url": "https://github.com/borisxxz/thunderbird_email_assistant_ai.git"
   },
   "scripts": {
-    "build": "webpack && web-ext build --overwrite-dest --ignore-files \"src/\" \"node_modules/\" \"package.json\" \"package-lock.json\" \"webpack.config.js\" \"build.bash\" \"doc/\"",
+    "build": "webpack && web-ext build --overwrite-dest --ignore-files \"src/\" \"node_modules/\" \"package.json\" \"package-lock.json\" \"webpack.config.js\" \"build.bash\" \"doc/\" \"scripts/\"",
     "bundle": "webpack",
-    "package": "web-ext build --overwrite-dest --ignore-files \"src/\" \"node_modules/\" \"package.json\" \"package-lock.json\" \"webpack.config.js\" \"build.bash\" \"doc/\""
+    "package": "web-ext build --overwrite-dest --ignore-files \"src/\" \"node_modules/\" \"package.json\" \"package-lock.json\" \"webpack.config.js\" \"build.bash\" \"doc/\" \"scripts/\""
   },
   "devDependencies": {
     "web-ext": "^8.8.0",
