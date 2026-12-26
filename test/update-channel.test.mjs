@@ -46,7 +46,9 @@ test('release writes never mirror all tags or force-update another ref', () => {
   const cnbBuild = read('.cnb.yml');
   assert.doesNotMatch(workflow + mirror, /--force|--tags\b|git push .*\+/);
   assert.match(mirror, /git merge-base --is-ancestor/);
-  assert.ok(mirror.includes('git push --no-follow-tags cnb "refs/tags/$tag:refs/tags/$tag"'));
+  assert.ok(mirror.includes('git ls-remote --refs origin "refs/tags/$tag"'));
+  assert.ok(mirror.includes('git push --no-follow-tags cnb "$source_tag:refs/tags/$tag"'));
+  assert.ok(workflow.includes('bash test/mirror-tag.test.sh'));
   assert.ok(workflow.includes("if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')"));
   assert.ok(workflow.includes('gh release create "$tag" --verify-tag --draft'));
   assert.ok(workflow.indexOf('release-check.py promote') < workflow.indexOf('git add -- updates-cnb.json'));

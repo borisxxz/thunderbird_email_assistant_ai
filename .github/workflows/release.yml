@@ -33,6 +33,9 @@ jobs:
       - name: Package zip
         run: npx web-ext build --ignore-files "src/" "node_modules/" "package.json" "package-lock.json" "webpack.config.js" "build.bash" "doc/" "scripts/" "test/" "updates-cnb.json"
 
+      - name: Check annotated tags and fast-forward protection offline
+        run: bash test/mirror-tag.test.sh
+
       # Two update flavors: the GitHub flavor checks for updates on GitHub
       # Releases; the CNB flavor reads the raw manifest file on cnb.cool and
       # downloads updates from the CNB release mirror (fast in China).
@@ -130,6 +133,8 @@ jobs:
           printf '%s\n' '#!/bin/sh' 'printf "%s\n" "$CNB_TOKEN"' > "$askpass"
           chmod 700 "$askpass"
           export GIT_ASKPASS="$askpass" GIT_TERMINAL_PROMPT=0
+          # CNB can answer 404 instead of issuing a 401 challenge on write.
+          git config --local http.https://cnb.cool/.proactiveAuth basic
           bash test/mirror-tag.sh "$GITHUB_REF_NAME"
           gh release download "$GITHUB_REF_NAME" --pattern '*-cnb.xpi' --dir "$RUNNER_TEMP/verified"
           python3 test/release-check.py promote "$RUNNER_TEMP"/verified/*-cnb.xpi
