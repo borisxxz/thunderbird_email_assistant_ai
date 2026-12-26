@@ -112,6 +112,12 @@ Pushing the tag then does everything automatically:
 - `doc/thunderbird-addon-guide.md` — Thunderbird add-on development guide (workflow / permissions / debugging / publishing)
 - Official docs: [webextension-api.thunderbird.net](https://webextension-api.thunderbird.net) / [developer.thunderbird.net](https://developer.thunderbird.net)
 
+## Batch moves and privacy
+
+A timed-out move may still finish on the server. The remaining retries check for delivery without sending the same move again. If the source disappears, the destination must contain a single match for its Message-ID before the extension counts the move as successful. Check the destination before manually retrying an unconfirmed move.
+
+Batch analysis and summaries send message content to the model provider you select. Review the service URL, provider, selected messages and length limits before processing sensitive mail.
+
 ## License
 
 [MIT](./LICENSE)

@@ -4,6 +4,7 @@ import { DEFAULTS, FAILED_TAG } from './core/config.js';
 import { ensureTagsExist } from './core/tags.js';
 import { getLanguage, t } from './core/i18n.js';
 import { initVersionTracking } from './core/updates.js';
+import { findMovedMessage, moveWithConfirmation } from './core/move.js';
 
 console.log("Email Assistant: Background script loaded.");
 
@@ -238,9 +239,9 @@ const withTimeout = (p, ms, what) => {
     Promise.resolve(p).finally(cleanup),
     new Promise((_, reject) => {
       interval = setInterval(() => {
-        if (batch.cancelRequested) { cleanup(); reject(new Error(`${what} cancelled`)); }
+        if (batch.cancelRequested) { cleanup(); reject(new DOMException(`${what} cancelled`, 'AbortError')); }
       }, 100);
-      timer = setTimeout(() => { cleanup(); reject(new Error(`${what} timed out (${ms / 1000}s)`)); }, ms);
+      timer = setTimeout(() => { cleanup(); reject(new DOMException(`${what} timed out (${ms / 1000}s)`, 'TimeoutError')); }, ms);
     })
   ]);
 };
@@ -307,20 +308,17 @@ async function ensureTagDefinitions(keys, catalog) {
 
 // After a move the message gets a new id; find it via its Message-ID header
 // and rewrite the tags there (servers may drop keywords during IMAP MOVE).
-async function reapplyTagsAtDestination(item, hmid, destId) {
+async function reapplyTagsAtDestination(item, hmid, destId, confirmed) {
   if (!hmid || !item.tags || !item.tags.length) return;
   try {
-    const found = await withTimeout(
-      messenger.messages.query({ folderId: destId, headerMessageId: hmid }),
-      10000, 'Relocate query');
-    const list = found && found.messages;
-    if (!list || !list.length) return;
-    const fresh = await withTimeout(messenger.messages.get(list[0].id), 10000, 'Relocate read');
+    const moved = confirmed || await findMovedMessage(messenger.messages, destId, hmid, withTimeout);
+    if (!moved) return;
+    const fresh = await withTimeout(messenger.messages.get(moved.id), 10000, 'Relocate read');
     const want = new Set([...(fresh.tags || []), ...item.tags]);
     const have = new Set(fresh.tags || []);
     const missing = [...want].filter(k => !have.has(k));
     if (!missing.length) return;
-    await withTimeout(messenger.messages.update(list[0].id, { tags: Array.from(want) }), 10000, 'Relocate tag write');
+    await withTimeout(messenger.messages.update(moved.id, { tags: Array.from(want) }), 10000, 'Relocate tag write');
     console.log(`Email Assistant: re-applied tags after move: ${missing.join(', ')}`);
   } catch (error) {
     console.warn('Email Assistant: post-move tag re-apply skipped:', error.message || error);
@@ -378,15 +376,6 @@ async function applyReview(items, analysisStats = null) {
 
   const sleep = sleepOrCancel;
   const IMAP_DELAY = 500; // breathing room around IMAP operations
-
-  const messageGone = async (id) => {
-    try {
-      await messenger.messages.get(id);
-      return false;
-    } catch (e) {
-      return /not found|nonexistent|does not exist|unable to find/i.test(String(e.message || e));
-    }
-  };
 
   const applyOne = async (item) => {
     if (doTag && !item.tagApplied) {
@@ -448,20 +437,10 @@ async function applyReview(items, analysisStats = null) {
         }
         await sleep(IMAP_DELAY);
         checkCancel();
-        try {
-          await withTimeout(messenger.messages.move([item.id], destId), IMAP_TIMEOUT, "Move");
-        } catch (error) {
-          if (await messageGone(item.id)) {
-            if (doTag && item.tagApplied) await reapplyTagsAtDestination(item, hmid, destId);
-            myBatch.moved += 1;
-            return;
-          }
-          throw error;
-        }
-        if (doTag && item.tagApplied) await reapplyTagsAtDestination(item, hmid, destId);
-        await sleep(IMAP_DELAY);
-        checkCancel();
+        const confirmed = await moveWithConfirmation(messenger.messages, item, destId, withTimeout, IMAP_TIMEOUT);
         myBatch.moved += 1;
+        if (doTag && item.tagApplied) await reapplyTagsAtDestination(item, hmid, destId, confirmed);
+        await sleep(IMAP_DELAY);
       } else if (!doTag) {
         throw new Error('No tag with a target folder');
       }
