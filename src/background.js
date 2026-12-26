@@ -4,7 +4,7 @@ import { DEFAULTS, FAILED_TAG } from './core/config.js';
 import { ensureTagsExist } from './core/tags.js';
 import { getLanguage, t } from './core/i18n.js';
 import { initVersionTracking } from './core/updates.js';
-import { findMovedMessage, moveWithConfirmation } from './core/move.js';
+import { findMovedMessage, moveWithConfirmation, pendingMoveDestination } from './core/move.js';
 
 console.log("Email Assistant: Background script loaded.");
 
@@ -309,15 +309,17 @@ async function ensureTagDefinitions(keys, catalog) {
 // After a move the message gets a new id; find it via its Message-ID header
 // and rewrite the tags there (servers may drop keywords during IMAP MOVE).
 async function reapplyTagsAtDestination(item, hmid, destId, confirmed) {
-  if (!hmid || !item.tags || !item.tags.length) return;
+  // Cancellation can arrive while an IMAP call settles, before the polling
+  // timer fires. Do not start the next read or write after that boundary.
+  if (batch.cancelRequested || !hmid || !item.tags || !item.tags.length) return;
   try {
     const moved = confirmed || await findMovedMessage(messenger.messages, destId, hmid, withTimeout);
-    if (!moved) return;
+    if (!moved || batch.cancelRequested) return;
     const fresh = await withTimeout(messenger.messages.get(moved.id), 10000, 'Relocate read');
     const want = new Set([...(fresh.tags || []), ...item.tags]);
     const have = new Set(fresh.tags || []);
     const missing = [...want].filter(k => !have.has(k));
-    if (!missing.length) return;
+    if (!missing.length || batch.cancelRequested) return;
     await withTimeout(messenger.messages.update(moved.id, { tags: Array.from(want) }), 10000, 'Relocate tag write');
     console.log(`Email Assistant: re-applied tags after move: ${missing.join(', ')}`);
   } catch (error) {
@@ -377,7 +379,21 @@ async function applyReview(items, analysisStats = null) {
   const sleep = sleepOrCancel;
   const IMAP_DELAY = 500; // breathing room around IMAP operations
 
+  const applyMove = async (item, destId) => {
+    await sleep(IMAP_DELAY);
+    checkCancel();
+    const confirmed = await moveWithConfirmation(messenger.messages, item, destId, withTimeout, IMAP_TIMEOUT);
+    myBatch.moved += 1;
+    if (doTag && item.tagApplied) await reapplyTagsAtDestination(item, item.hmid, destId, confirmed);
+    await sleep(IMAP_DELAY);
+  };
+
   const applyOne = async (item) => {
+    // The source ID may already be gone. Confirm an outstanding MOVE before
+    // tag checks or automatic folder resolution attempt to read that ID again.
+    const pendingDest = pendingMoveDestination(item);
+    if (pendingDest != null) return applyMove(item, pendingDest);
+
     if (doTag && !item.tagApplied) {
       const details0 = await withTimeout(messenger.messages.get(item.id), IMAP_TIMEOUT, "Tag read");
       const account = details0.accountId || (details0.folder && details0.folder.accountId);
@@ -430,17 +446,11 @@ async function applyReview(items, analysisStats = null) {
       const target = moveTargetFor(item, myBatch.catalog);
       if (target) {
         const destId = target.folderAuto ? await withTimeout(autoFolderIdFor(item, target), IMAP_TIMEOUT, "Folder resolve") : target.folderId;
-        let hmid = item.hmid;
-        if (!hmid) {
+        if (!item.hmid) {
           const src = await withTimeout(messenger.messages.get(item.id), IMAP_TIMEOUT, "Pre-move read");
-          hmid = item.hmid = src.headerMessageId || src.headers && src.headers['message-id'] && src.headers['message-id'][0];
+          item.hmid = src.headerMessageId || src.headers && src.headers['message-id'] && src.headers['message-id'][0];
         }
-        await sleep(IMAP_DELAY);
-        checkCancel();
-        const confirmed = await moveWithConfirmation(messenger.messages, item, destId, withTimeout, IMAP_TIMEOUT);
-        myBatch.moved += 1;
-        if (doTag && item.tagApplied) await reapplyTagsAtDestination(item, hmid, destId, confirmed);
-        await sleep(IMAP_DELAY);
+        await applyMove(item, destId);
       } else if (!doTag) {
         throw new Error('No tag with a target folder');
       }

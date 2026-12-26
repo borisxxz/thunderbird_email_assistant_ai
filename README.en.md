@@ -116,6 +116,8 @@ Pushing the tag then does everything automatically:
 
 A timed-out move may still finish on the server. The remaining retries check for delivery without sending the same move again. If the source disappears, the destination must contain a single match for its Message-ID before the extension counts the move as successful. Check the destination before manually retrying an unconfirmed move.
 
+Confirmation reuses the original destination, including automatic folders and move-only fallback for accounts without tag support. Cancelling cannot undo a move already sent to the server. It stops the extension from starting another tag update at the destination.
+
 Batch analysis and summaries send message content to the model provider you select. Review the service URL, provider, selected messages and length limits before processing sensitive mail.
 
 ## License

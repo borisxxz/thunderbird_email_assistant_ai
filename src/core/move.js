@@ -10,6 +10,10 @@ export async function findMovedMessage(messages, destId, hmid, withTimeout) {
 
 const pendingMoves = new WeakMap();
 
+export function pendingMoveDestination(item) {
+  return pendingMoves.get(item)?.destId;
+}
+
 // A timeout stops waiting, not the IMAP operation. On ambiguous outcomes the
 // retry loop may confirm the result but must not send a second MOVE.
 export async function moveWithConfirmation(messages, item, destId, withTimeout, timeout) {
