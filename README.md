@@ -3,7 +3,7 @@
 **[English](./README.en.md)** | 中文
 
 ![Thunderbird](https://img.shields.io/badge/Thunderbird-121%2B-%230F8FFF?logo=thunderbird&logoColor=white)
-![Version](https://img.shields.io/badge/version-0.0.28-indigo)
+![Version](https://img.shields.io/badge/version-0.0.29-indigo)
 ![License](https://img.shields.io/badge/license-MIT-green)
 ![CI](https://img.shields.io/badge/CI-GitHub%20Actions%20%2B%20CNB-blue)
 
@@ -74,33 +74,14 @@
 git remote set-url github git@github.com:borisxxz/thunderbird_email_assistant_ai.git
 ```
 
-### 日常发布（检查清单）
+### 日常发布
 
-1. 同步修改 `manifest.json` 与 `package.json` 的 `version`
-2. 在 `src/core/changelog.js` 为该版本添加中英文更新说明——用户更新完成后会看到
-3. `npm run build` 本地验证产物（`web-ext-artifacts/`）
-4. 提交、打 tag、分别推送两个远端
+同步修改 `manifest.json`、`package.json` 和锁文件的顶层版本。在 `src/core/changelog.js` 写入双语说明。先运行 `npm ci`、`npm test` 和 `npm run build`，再按以下顺序发布。发布后执行 `node scripts/verify-release.mjs v<新版号> --wait`，确认两份更新清单和三个安装包均可访问。
 
-```bash
-git add -A && git commit -m "v0.0.27: ..."
-git tag -a v0.0.27 -m "v0.0.27"
-
-git push origin main v0.0.27                                          # CNB
-GIT_SSH_COMMAND="ssh -o BatchMode=yes" git push github main v0.0.27   # GitHub（SSH）
-```
-
-5. **监控直到双渠道真正上线**（不是"已触发"就算完成）：
-
-```bash
-node scripts/verify-release.mjs v0.0.27 --wait
-```
-5 项全 PASS 才算发布完成：两个更新清单的版本号 + 三个 Release 附件均可下载。
-
-推送 tag 后自动完成：
-
-1. **GitHub Actions** 构建 → GitHub Release（zip、`-github.xpi`、`-cnb.xpi`、`updates.json`）
-2. 代码与 tag 镜像到 **CNB** → CNB `tag_push` 流水线构建 → CNB Release（`-cnb.xpi` / `-cnb.zip`）
-3. CNB `main` 上的 `updates-cnb.json` 同步指向新版本
+1. 为新版本选用未使用的标签。测试期间让 `updates-cnb.json` 继续指向上一次可下载的安装包。将新版本提交快进到主分支，核对安装包 ID、版本、权限、双渠道地址和实际启用情况后，只推送与当前 GitHub 主分支提交对应的单个 `v<版本号>` 标签。
+2. GitHub 先检查两个渠道的 XPI 内容，在草稿中完成四个附件的上传后才公开发布。手动运行工作流只做构建和检查。已有的发布和标签不会被替换。
+3. 设置了原有 CNB 同步凭据时，工作流只快进 CNB 主分支并补充本次标签。确认 CNB 的 XPI 可以下载、内容与构建结果一致后，再提交两站的更新清单。任一远端出现分叉时，应先复核差异，禁止强推。
+4. 未配置自动同步或附件仍在生成时，先确认两站都指向已核验的发布提交，只向缺少该标签的远端补推此标签。将 GitHub 发布资产中的 `*-cnb.xpi` 下载至临时目录，执行 `python test/release-check.py promote <下载路径>`，核对唯一更改为 `updates-cnb.json` 后将这一提交普通快进到两站。若两站下载内容不同，先排查构建差异。最后从两份更新清单分别下载 XPI，在独立配置中验证。
 
 ### 双渠道自动更新
 

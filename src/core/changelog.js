@@ -1,6 +1,16 @@
 // Release notes shown once after an upgrade. Add an entry for each version;
 // the changelog window reads the entry matching the running manifest version.
 export const CHANGELOG = {
+  '0.0.29': {
+    en: [
+      'Check the destination before retrying an IMAP move with an uncertain result.',
+      'Recover tag synchronization on restart and preserve unrelated labels when keys collide.'
+    ],
+    'zh-CN': [
+      'IMAP 移动结果不明确时先复查目标文件夹，减少重复移动和补标。',
+      '重启后恢复标签同步，遇到同键标签时保留原有标签。'
+    ]
+  },
   '0.0.28': {
     en: [
       'Fixed multi-page selection truncation when more than one page of messages is selected.',

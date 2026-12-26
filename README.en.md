@@ -3,7 +3,7 @@
 English | **[中文](./README.md)**
 
 ![Thunderbird](https://img.shields.io/badge/Thunderbird-121%2B-%230F8FFF?logo=thunderbird&logoColor=white)
-![Version](https://img.shields.io/badge/version-0.0.28-indigo)
+![Version](https://img.shields.io/badge/version-0.0.29-indigo)
 ![License](https://img.shields.io/badge/license-MIT-green)
 ![CI](https://img.shields.io/badge/CI-GitHub%20Actions%20%2B%20CNB-blue)
 
@@ -64,33 +64,14 @@ Batch processing supports three action modes: **tag only / tag + move / move onl
 git remote set-url github git@github.com:borisxxz/thunderbird_email_assistant_ai.git
 ```
 
-### Routine release (checklist)
+### Routine release
 
-1. Bump `version` in `manifest.json` AND `package.json`
-2. Add bilingual release notes for this version in `src/core/changelog.js` — users see them after updating
-3. Verify the package locally with `npm run build` (`web-ext-artifacts/`)
-4. Commit, tag, and push to both remotes
+Update the manifest, package and lockfile root versions together and add localized notes in `src/core/changelog.js`. Run `npm ci`, `npm test` and `npm run build` before publishing. After both sites are live, run `node scripts/verify-release.mjs v<version> --wait` to check both feeds and all three XPI links.
 
-```bash
-git add -A && git commit -m "v0.0.27: ..."
-git tag -a v0.0.27 -m "v0.0.27"
-
-git push origin main v0.0.27                                          # CNB
-GIT_SSH_COMMAND="ssh -o BatchMode=yes" git push github main v0.0.27   # GitHub over SSH
-```
-
-5. **Monitor until both channels are actually live** ("pushed" is not "released"):
-
-```bash
-node scripts/verify-release.mjs v0.0.27 --wait
-```
-All five checks must PASS: both update manifests report the version and all three release assets download.
-
-Pushing the tag then does everything automatically:
-
-1. **GitHub Actions** builds → GitHub Release (zip, `-github.xpi`, `-cnb.xpi`, `updates.json`)
-2. Code + tag are mirrored to **CNB** → CNB `tag_push` pipeline builds → CNB Release (`-cnb.xpi` / `-cnb.zip`)
-3. `updates-cnb.json` on CNB `main` is updated to the new version
+1. Choose a new version and leave the live CNB feed on the previous downloadable XPI while preparing it. Fast-forward main, verify identity, permissions, channel URLs and loading, then push only the matching `v<version>` tag for the tested GitHub main commit.
+2. GitHub validates both flavors before publishing the draft with all four attachments. Manual workflow runs only build and verify. Existing releases and tags are never overwritten.
+3. With the existing CNB credential, the workflow fast-forwards CNB main and adds only this tag. It advances both copies of the feed after the CNB download matches the staged XPI contents. Review any divergence before continuing.
+4. For manual recovery, confirm both sites point to the tested commit, then push this tag only where missing. Download the GitHub release’s `*-cnb.xpi` to a temporary directory, run `python test/release-check.py promote <path>` and inspect the change to `updates-cnb.json`. Fast-forward both sites to the same feed commit. Investigate mismatched packages before continuing. Check both links in isolated profiles.
 
 ### Two update channels
 

@@ -80,6 +80,7 @@ test('isNewerVersion compares semver tuples and notesFor resolves locale fallbac
   assert.equal(isNewerVersion('0.0.9', '0.0.10'), false);
   assert.ok(Array.isArray(notesFor('0.0.28', 'zh-CN')));
   assert.ok(Array.isArray(notesFor('0.0.28', 'en')));
+  for (const locale of ['en', 'zh-CN']) assert.ok(notesFor('0.0.29', locale)?.length);
   assert.equal(notesFor('9.9.9', 'en'), null);
 });
 

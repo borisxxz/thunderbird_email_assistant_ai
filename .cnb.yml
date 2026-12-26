@@ -19,8 +19,6 @@ $:
     - docker:
         image: node:20
       stages:
-        - name: create release
-          type: git:release
         - name: build bundles
           script: |
             npm ci
@@ -28,12 +26,17 @@ $:
             npx webpack
         - name: package cnb-flavored zip
           script: |
+            set -eu
+            VER=$(node -p "require('./manifest.json').version")
+            test "$CNB_BRANCH" = "v$VER"
             sed -i 's|https://github.com/borisxxz/thunderbird_email_assistant_ai/releases/latest/download/updates.json|https://cnb.cool/boris007/thunderbird_email_assistant_ai/-/git/raw/main/updates-cnb.json|' manifest.json
             npx --yes web-ext@8 build --overwrite-dest --ignore-files "src/" "node_modules/" "package.json" "package-lock.json" "webpack.config.js" "build.bash" "doc/" "scripts/" "test/" "updates-cnb.json"
             VER=$(node -p "require('./manifest.json').version")
             cd web-ext-artifacts
             cp "email_assistant-${VER}.zip" "email_assistant-${VER}-cnb.xpi"
             cp "email_assistant-${VER}.zip" "email_assistant-${VER}-cnb.zip"
+        - name: create release
+          type: git:release
         - name: upload zip to release
           image: cnbcool/attachments:latest
           settings:
