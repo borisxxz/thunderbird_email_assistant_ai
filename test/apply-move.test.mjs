@@ -18,7 +18,7 @@ for (const [folder, batchAction, skipTags, cancel = false] of [
     const writes = [];
     const tag = { key: 'classified', name: 'Classified', folder };
     const settings = {
-      customTags: [tag], tagKeys: {}, tagMigrationBusy: true, lastSeenVersion: '1.0.0',
+      customTags: [tag], tagKeys: {}, language: 'en', lastSeenVersion: '1.0.0',
       batchAction, maxAttempts: 3, provider: 'custom',
       noTagAccounts: skipTags ? ['account'] : []
     };
@@ -47,7 +47,9 @@ for (const [folder, batchAction, skipTags, cancel = false] of [
         getSubFolders: async () => [{ name: tag.name, id: 'archive' }]
       },
       messages: {
-        tags: { list: async () => [tag] },
+        tags: { list: async () => [
+          { key: tag.key, tag: tag.name }, { key: 'processing_failed', tag: 'Processing Failed' }
+        ] },
         getFull: async () => ({ parts: [], headers: {} }),
         async get(id) {
           if (id === 9 && moves) throw new Error('Message not found');

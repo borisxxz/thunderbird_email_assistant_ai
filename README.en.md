@@ -118,6 +118,8 @@ A timed-out move may still finish on the server. The remaining retries check for
 
 Confirmation reuses the original destination, including automatic folders and move-only fallback for accounts without tag support. Cancelling cannot undo a move already sent to the server. It stops the extension from starting another tag update at the destination.
 
+The current source queues tag synchronization requests from startup and settings changes. A stale busy flag from an interrupted session no longer blocks synchronization. Matching tag names are reused. If another label already owns a key, the extension tries `_ai`, `_ai2` and further suffixes to preserve the existing label.
+
 Batch analysis and summaries send message content to the model provider you select. Review the service URL, provider, selected messages and length limits before processing sensitive mail.
 
 ## License
