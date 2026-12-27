@@ -34,7 +34,9 @@ jobs:
         run: npx web-ext build --ignore-files "src/" "node_modules/" "package.json" "package-lock.json" "webpack.config.js" "build.bash" "doc/" "scripts/" "test/" "updates-cnb.json"
 
       - name: Check annotated tags and fast-forward protection offline
-        run: bash test/mirror-tag.test.sh
+        run: |
+          bash test/mirror-tag.test.sh
+          python3 test/mirror-feed.test.py
 
       # Two update flavors: the GitHub flavor checks for updates on GitHub
       # Releases; the CNB flavor reads the raw manifest file on cnb.cool and
@@ -135,14 +137,5 @@ jobs:
           export GIT_ASKPASS="$askpass" GIT_TERMINAL_PROMPT=0
           # CNB can answer 404 instead of issuing a 401 challenge on write.
           git config --local http.https://cnb.cool/.proactiveAuth basic
-          bash test/mirror-tag.sh "$GITHUB_REF_NAME"
           gh release download "$GITHUB_REF_NAME" --pattern '*-cnb.xpi' --dir "$RUNNER_TEMP/verified"
-          python3 test/release-check.py promote "$RUNNER_TEMP"/verified/*-cnb.xpi
-          git add -- updates-cnb.json
-          if ! git diff --cached --quiet; then
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git commit -m "chore: publish verified CNB feed for $GITHUB_REF_NAME"
-            git push --no-follow-tags origin HEAD:refs/heads/main
-            git push --no-follow-tags cnb HEAD:refs/heads/main
-          fi
+          bash test/mirror-tag.sh "$GITHUB_REF_NAME" "$RUNNER_TEMP"/verified/*-cnb.xpi
