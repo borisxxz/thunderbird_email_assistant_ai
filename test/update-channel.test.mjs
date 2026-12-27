@@ -40,6 +40,14 @@ test('both release recipes keep the expected update feed and filename', () => {
     assert.ok(recipe.includes('"updates-cnb.json"'));
   }
 });
+
+test('only upstream tag pushes may run the official CNB mirror', () => {
+  const job = read('.github/workflows/release.yml').split('  sync-cnb:')[1];
+  const condition = job.match(/^    if: (.+)$/m)[1];
+  assert.equal(condition, "github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')" +
+    " && github.repository == 'borisxxz/" + repo + "'");
+});
+
 test('release writes never mirror all tags or force-update another ref', () => {
   const workflow = read('.github/workflows/release.yml');
   const mirror = read('test/mirror-tag.sh');

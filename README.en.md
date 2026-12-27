@@ -40,10 +40,10 @@ Batch processing supports three action modes: **tag only / tag + move / move onl
 
 ## Install
 
-1. Download `email_assistant-0.0.27.zip` from [Releases](https://github.com/borisxxz/thunderbird_email_assistant_ai/releases) (or the [CNB mirror](https://cnb.cool/boris007/thunderbird_email_assistant_ai))
-2. Thunderbird → `Tools → Add-ons and Themes` → gear → **Debug Add-ons** → **Load Temporary Add-on…** → pick the zip
+1. Choose one update channel. Download `email_assistant-*-github.xpi` from [GitHub Releases](https://github.com/borisxxz/thunderbird_email_assistant_ai/releases) or `email_assistant-*-cnb.xpi` from [CNB Releases](https://cnb.cool/boris007/thunderbird_email_assistant_ai/-/releases). Both packages use the same extension ID.
+2. In Thunderbird, open **Tools → Add-ons and Themes**. Click the gear, choose **Install Add-on From File…**, select the XPI, review the permissions and confirm.
 
-> Temporary add-ons are removed on Thunderbird restart; Remove the old version before loading an update.
+For debugging only, use **Debug Add-ons → Load Temporary Add-on…** with a ZIP. Temporary add-ons disappear on restart and do not receive automatic updates.
 
 ## Quick start
 
@@ -70,7 +70,7 @@ Update the manifest, package and lockfile root versions together and add localiz
 
 1. Choose a new version and leave the live CNB feed on the previous downloadable XPI while preparing it. Fast-forward main, verify identity, permissions, channel URLs and loading, then push only the matching `v<version>` tag for the tested GitHub main commit.
 2. GitHub validates both flavors before publishing the draft with all four attachments. Manual workflow runs only build and verify. Existing releases and tags are never overwritten.
-3. With the existing CNB credential, the workflow fast-forwards CNB main and adds only this tag. It advances both copies of the feed after the CNB download matches the staged XPI contents. Review any divergence before continuing.
+3. Only upstream tag pushes run `sync-cnb`. If `CNB_TOKEN` is missing, the mirror job fails and the GitHub release stays published. Restore the secret and rerun only the failed job, or follow the next step for manual recovery. The workflow fast-forwards CNB main and adds only this tag. It advances both copies of the feed after the CNB download matches the staged XPI contents. Review any divergence before continuing.
 4. For manual recovery, confirm both sites point to the tested commit, then push this tag only where missing. Download the GitHub release’s `*-cnb.xpi` to a temporary directory, run `python test/release-check.py promote <path>` and inspect the change to `updates-cnb.json`. Fast-forward both sites to the same feed commit. Investigate mismatched packages before continuing. Check both links in isolated profiles.
 
 ### Two update channels

@@ -2,6 +2,18 @@
 # Offline, disposable origins. The runner's local tag may be a peeled commit.
 set -euo pipefail
 script="$(cd "$(dirname "$0")" && pwd)/mirror-tag.sh"
+# Exercise the workflow's credential guard in isolation, with no network commands.
+workflow="$(dirname "$script")/../.github/workflows/release.yml"
+guard=$(tr -d '\r' < "$workflow" | sed -n '/^ *if .*CNB_TOKEN/,/^ *fi$/p')
+for value in '' '   '; do
+  if output=$(CNB_TOKEN="$value" PATH='' "$BASH" -eu -c "$guard"); then
+    echo "The mirror reported success without credentials" >&2
+    exit 1
+  fi
+  [[ "$output" == *'::error::'*'CNB_TOKEN'* ]]
+done
+CNB_TOKEN='fixture' PATH='' "$BASH" -eu -c "$guard"
+
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 export GIT_ALLOW_PROTOCOL=file GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1

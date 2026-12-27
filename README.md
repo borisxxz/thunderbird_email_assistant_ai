@@ -50,10 +50,10 @@
 
 ## 安装
 
-1. 从 [Releases](https://github.com/borisxxz/thunderbird_email_assistant_ai/releases)（或 [CNB 镜像](https://cnb.cool/boris007/thunderbird_email_assistant_ai)）下载 `email_assistant-0.0.27.zip`
-2. Thunderbird → `工具 → 附加组件和主题` → 齿轮 → **调试附加组件** → **Load Temporary Add-on…** → 选择 zip
+1. 选择一个更新源，从 [GitHub Releases](https://github.com/borisxxz/thunderbird_email_assistant_ai/releases) 下载 `email_assistant-*-github.xpi`，或从 [CNB Releases](https://cnb.cool/boris007/thunderbird_email_assistant_ai/-/releases) 下载 `email_assistant-*-cnb.xpi`。两个渠道共用同一扩展 ID。
+2. 在 Thunderbird 中打开「工具 → 附加组件和主题」，点击齿轮，选择「从文件安装附加组件…」，打开下载的 XPI，核对权限后确认安装。
 
-> 临时加载重启 Thunderbird 后失效；升级时先 Remove 旧版再加载新版。
+使用「调试附加组件 → Load Temporary Add-on…」加载 ZIP 仅适用于临时调试。重启后临时扩展会被移除，且不参与自动更新。
 
 ## 快速上手
 
@@ -80,7 +80,7 @@ git remote set-url github git@github.com:borisxxz/thunderbird_email_assistant_ai
 
 1. 为新版本选用未使用的标签。测试期间让 `updates-cnb.json` 继续指向上一次可下载的安装包。将新版本提交快进到主分支，核对安装包 ID、版本、权限、双渠道地址和实际启用情况后，只推送与当前 GitHub 主分支提交对应的单个 `v<版本号>` 标签。
 2. GitHub 先检查两个渠道的 XPI 内容，在草稿中完成四个附件的上传后才公开发布。手动运行工作流只做构建和检查。已有的发布和标签不会被替换。
-3. 设置了原有 CNB 同步凭据时，工作流只快进 CNB 主分支并补充本次标签。确认 CNB 的 XPI 可以下载、内容与构建结果一致后，再提交两站的更新清单。任一远端出现分叉时，应先复核差异，禁止强推。
+3. 只有官方仓库的标签推送会触发 `sync-cnb`。若缺少 `CNB_TOKEN`，GitHub 发布仍然有效，镜像任务会报错。可恢复凭据后只重跑失败的任务，或按下一步手动补齐。正常同步时，工作流只快进 CNB 主分支并补充本次标签。确认 CNB 的 XPI 可以下载、内容与构建结果一致后，再提交两站的更新清单。任一远端出现分叉时，应先复核差异，禁止强推。
 4. 未配置自动同步或附件仍在生成时，先确认两站都指向已核验的发布提交，只向缺少该标签的远端补推此标签。将 GitHub 发布资产中的 `*-cnb.xpi` 下载至临时目录，执行 `python test/release-check.py promote <下载路径>`，核对唯一更改为 `updates-cnb.json` 后将这一提交普通快进到两站。若两站下载内容不同，先排查构建差异。最后从两份更新清单分别下载 XPI，在独立配置中验证。
 
 ### 双渠道自动更新

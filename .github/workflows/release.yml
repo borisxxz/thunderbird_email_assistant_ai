@@ -106,7 +106,7 @@ jobs:
 
   # The mirror receives this tag only. A feed-only branch push cannot trigger this job.
   sync-cnb:
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && github.repository == 'borisxxz/thunderbird_email_assistant_ai'
     needs: build
     runs-on: ubuntu-latest
     permissions:
@@ -122,9 +122,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          if [[ -z "$CNB_TOKEN" ]]; then
-            echo "No CNB credentials. Mirror this tag and verify its XPI manually."
-            exit 0
+          if [[ ! ${CNB_TOKEN:-} =~ [^[:space:]] ]]; then
+            echo "::error::Missing CNB_TOKEN. GitHub published this release, but CNB was not updated. Restore the secret and rerun the failed job or follow the manual recovery steps in README.md."
+            exit 1
           fi
           test "$GITHUB_REF_NAME" = "v$(node -p "require('./manifest.json').version")"
           git remote add cnb "https://cnb@cnb.cool/boris007/thunderbird_email_assistant_ai.git"
