@@ -70,7 +70,7 @@
 
 - `web-ext build` 产出 zip（可改后缀 .xpi）；`web-ext lint` 上架前自检（Thunderbird 专有权限会以警告显示，正常）。
 - 上架 ATN：https://addons.thunderbird.net/developer/ 提交 zip，需账号 + 版本说明；审核关注权限用途说明。
-- 自用可不上架：TB 设置中允许"安装来自文件"的 xpi（需签名或使用开发者选项）。
+- 本项目的 [GitHub 和 CNB 安装说明](../README.md#安装)使用对应渠道的 XPI。保持 Thunderbird 的默认签名策略，按[验收清单](smoke-test.md)分别验证永久安装、升级和重启。ATN 分发另行评估。
 
 ## 八、本项目结构对照
 
