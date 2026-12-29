@@ -248,3 +248,34 @@ test('a retried fallback move reports one skip and one successful move', async t
   assert.deepEqual(moves, [{ ids: [9], folder: 'archive' }]);
   assert.deepEqual(writes, []);
 });
+
+for (const mode of ['tag', 'tag_move', 'move']) {
+  test(`${mode}: removing every suggestion leaves existing manual tags untouched`, async t => {
+    const { dispatch, start, settings, messages, moves, writes } = await setup(t, mode);
+    settings.maxAttempts = 3;
+    const apply = await start();
+    apply.items[0].tags = [];
+    const reads = [];
+    messages.get = async id => { reads.push(id); return { id, accountId: 'account', tags: ['manual'] }; };
+    const result = await dispatch(apply);
+    assert.deepEqual([result.phase, result.total, result.ok, result.fail, result.moved], ['done', 1, 0, 1, 0]);
+    assert.match(result.failDetails[0].reason, /no tags/i);
+    assert.deepEqual(writes, []);
+    assert.deepEqual(moves, []);
+    assert.deepEqual(reads, []);
+  });
+}
+
+test('an empty row stays in the totals without interfering with another reviewed message', async t => {
+  const { dispatch, writes, moves } = await setup(t, 'tag_move');
+  await dispatch({ type: 'ea.batch.startWith', messages: [{ id: 9 }, { id: 10 }] });
+  await tick();
+  const review = await dispatch({ type: 'ea.batch.status' });
+  const items = structuredClone(review.reviewItems);
+  items[0].tags = [];
+  const result = await dispatch({ type: 'ea.batch.apply', batchId: review.batchId, items });
+  assert.deepEqual([result.total, result.current, result.ok, result.fail, result.moved], [2, 2, 1, 1, 1]);
+  assert.deepEqual(result.failDetails.map(detail => detail.n), [1]);
+  assert.deepEqual(writes, [{ id: 10, tags: ['classified'] }]);
+  assert.deepEqual(moves, [{ ids: [10], folder: 'archive' }]);
+});

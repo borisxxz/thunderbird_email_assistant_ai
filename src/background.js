@@ -500,6 +500,14 @@ async function applyReview(items, analysisStats = null) {
     }
     myBatch.current += 1;
     myBatch.lastSubject = item.subject || '';
+    // A reviewed row with no tags has no action in any mode. Keep its
+    // original index and count, without retrying or writing a failure tag.
+    if (!item.tags.length) {
+      myBatch.fail += 1;
+      myBatch.failDetails.push({ n: item.idx, subject: myBatch.lastSubject,
+        reason: t(doMove ? 'noReviewedMoveTags' : 'noReviewedTags') });
+      continue;
+    }
     try {
       await applyOne(item);
       myBatch.ok += 1;
@@ -547,8 +555,8 @@ async function applyReview(items, analysisStats = null) {
     if (cancelled) break;
   }
 
-  // Every message that did not succeed is counted as failed — including
-  // messages left in the retry queue when the user cancelled.
+  // Count remaining failures, including messages left in the retry queue
+  // when the user cancelled. Empty rows were already counted above.
   for (const { item, reason } of failed) {
     myBatch.fail += 1;
     myBatch.failDetails.push({ n: item.idx, subject: item.subject || '', reason: cancelled && !/cancelled/i.test(reason) ? `${reason} (cancelled)` : reason });
