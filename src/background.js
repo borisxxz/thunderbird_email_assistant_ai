@@ -412,6 +412,7 @@ async function applyReview(items, analysisStats = null) {
     await sleep(IMAP_DELAY);
   };
 
+  const skippedTagging = new Set();
   const applyOne = async (item) => {
     // The source ID may already be gone. Confirm an outstanding MOVE before
     // tag checks or automatic folder resolution attempt to read that ID again.
@@ -429,12 +430,16 @@ async function applyReview(items, analysisStats = null) {
       const builtinReason = account && builtinNoTag[account];
       const learnedSkip = account && noTagAccounts.includes(account);
       if (builtinReason || learnedSkip) {
-        if (!doMove) {
-          // No other action would touch this message — do not report success.
-          throw new Error(t(builtinReason || 'tagUnsupportedNote'));
+        const reason = t(builtinReason || 'tagUnsupportedNote');
+        const firstSkip = !skippedTagging.has(item);
+        skippedTagging.add(item);
+        if (!doMove) throw new Error(reason);
+        if (!moveTargetFor(item, myBatch.catalog)) {
+          throw new Error(t('noFallbackFolder', { reason }));
         }
-        // Move-only fallback still archives the message.
-        myBatch.skippedNotes.push(`#${item.idx} ${item.subject || ''} · ${accountEmail[account] || account} · ${t(builtinReason || 'tagUnsupportedNote')}`);
+        if (firstSkip) {
+          myBatch.skippedNotes.push(`#${item.idx} ${item.subject || ''} · ${accountEmail[account] || account} · ${reason}`);
+        }
         myBatch.lastSubject = t('tagSkippedLine', { subject: item.subject || '' });
       } else {
         const merged = new Set([...(details.tags || []), ...item.tags]);
@@ -556,6 +561,8 @@ async function applyReview(items, analysisStats = null) {
         myBatch.skippedNotes.push(`${t('tagUnsupportedNote')} (${item.accountId})`);
       }
     }
+    // The failure marker is itself a custom tag on the same server.
+    if (skippedTagging.has(item)) continue;
     try {
       await sleep(IMAP_DELAY);
       checkCancel();

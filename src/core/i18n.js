@@ -147,8 +147,9 @@ export const MESSAGES = {
     applyingLabel: 'Applying',
     retryingLabel: 'Retrying (round {attempt}) — {total} left',
     tagSkippedLine: '[tagging skipped] {subject}',
-    skipReasonQQ: 'The QQ mail server does not persist custom tags (a confirmed platform limitation) — archiving by move instead',
-    skipReasonGmail: 'Gmail IMAP does not persist custom tags — archiving by move instead',
+    skipReasonQQ: 'QQ Mail does not persist custom tags',
+    skipReasonGmail: 'Gmail IMAP does not persist custom tags',
+    noFallbackFolder: 'No target folder for moving. {reason}',
     tagUnsupportedNote: 'This server does not keep custom tags — tagging auto-skipped for this account from now on',
     movedStat: 'Moved {count} message(s) to folders',
 
@@ -317,8 +318,9 @@ export const MESSAGES = {
     applyingLabel: '正在应用',
     retryingLabel: '重试中（第 {attempt} 轮）— 剩 {total} 封',
     tagSkippedLine: '【已跳过打标】{subject}',
-    skipReasonQQ: 'QQ 邮箱服务器不保存自定义标签（官方确认的平台限制），已自动改为移动归档',
-    skipReasonGmail: 'Gmail 的 IMAP 不保存自定义标签，已自动改为移动归档',
+    skipReasonQQ: 'QQ 邮箱不保存自定义标签，已跳过打标',
+    skipReasonGmail: 'Gmail 的 IMAP 不保存自定义标签，已跳过打标',
+    noFallbackFolder: '没有可用的移动目标文件夹。{reason}',
     tagUnsupportedNote: '此服务器不保存自定义标签——该账户已自动跳过打标',
     movedStat: '已移动 {count} 封邮件到文件夹',
 

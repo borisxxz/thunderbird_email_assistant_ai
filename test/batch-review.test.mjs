@@ -194,3 +194,57 @@ test('a manual tag added during the IMAP delay survives the tag write', async t 
   await dispatch(apply);
   assert.deepEqual(writes, [{ id: 9, tags: ['manual', 'classified'] }]);
 });
+
+for (const mode of ['tag', 'tag_move']) {
+  test(`${mode}: unsupported tagging without a move target is a failure, with no tag writes`, async t => {
+    const { dispatch, start, settings, moves, writes } = await setup(t, mode);
+    settings.maxAttempts = 2;
+    settings.customTags[0].folder = 'none';
+    messenger.accounts.list = async () => [{ id: 'account', identities: [{ email: 'fixture@qq.com' }] }];
+    const result = await dispatch(await start());
+    assert.deepEqual([result.ok, result.fail, result.moved], [0, 1, 0]);
+    assert.match(result.failDetails[0].reason, /QQ/);
+    assert.doesNotMatch(result.failDetails[0].reason, /archiving/);
+    if (mode === 'tag_move') assert.match(result.failDetails[0].reason, /no target folder/i);
+    assert.deepEqual(moves, []);
+    assert.deepEqual(writes, []);
+  });
+}
+
+test('learned tag skip with the last reviewed tag removed cannot report success', async t => {
+  const { dispatch, start, settings, moves, writes } = await setup(t, 'tag_move');
+  settings.noTagAccounts = ['account'];
+  const apply = await start();
+  apply.items[0].tags = [];
+  const result = await dispatch(apply);
+  assert.deepEqual([result.ok, result.fail, result.moved], [0, 1, 0]);
+  assert.match(result.failDetails[0].reason, /no target folder/i);
+  assert.deepEqual(moves, []);
+  assert.deepEqual(writes, []);
+});
+
+test('a tag-only target in combined mode succeeds when the tag persists', async t => {
+  const { dispatch, start, settings, moves, writes } = await setup(t, 'tag_move');
+  settings.customTags[0].folder = 'none';
+  const result = await dispatch(await start());
+  assert.deepEqual([result.ok, result.fail, result.moved], [1, 0, 0]);
+  assert.deepEqual(moves, []);
+  assert.deepEqual(writes, [{ id: 9, tags: ['classified'] }]);
+});
+
+test('a retried fallback move reports one skip and one successful move', async t => {
+  const { dispatch, start, settings, messages, moves, writes } = await setup(t, 'tag_move');
+  settings.noTagAccounts = ['account'];
+  settings.maxAttempts = 2;
+  const move = messages.move;
+  let attempts = 0;
+  messages.move = async (...args) => {
+    if (++attempts === 1) throw new Error('temporarily busy');
+    return move(...args);
+  };
+  const result = await dispatch(await start());
+  assert.deepEqual([result.ok, result.fail, result.moved], [1, 0, 1]);
+  assert.equal(result.skippedNotes.length, 1);
+  assert.deepEqual(moves, [{ ids: [9], folder: 'archive' }]);
+  assert.deepEqual(writes, []);
+});
