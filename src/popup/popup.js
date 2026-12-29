@@ -1,11 +1,13 @@
 import { DEFAULTS, PROVIDERS, providerSettings } from '../core/config.js';
 import { getLanguage, t } from '../core/i18n.js';
+import { scanSelection } from '../core/selection.js';
 
 const $ = (id) => document.getElementById(id);
 const send = (msg) => messenger.runtime.sendMessage(msg);
 
 let pollTimer = null;
 let selection = [];
+let runningId;
 
 function applyTexts() {
   document.documentElement.lang = currentLang === 'zh-CN' ? 'zh-CN' : 'en';
@@ -74,6 +76,7 @@ function renderBatch(status) {
     inReview = false;
   }
   if (status.phase === 'analyzing' || status.phase === 'applying') {
+    runningId = status.batchId;
     const label = status.phase === 'applying' ? t('applyingLabel') : t('runningLabel');
     $('run-label').textContent = `${label} ${status.current}/${status.total}`;
     const pct = status.total ? Math.round((status.current / status.total) * 100) : 0;
@@ -149,10 +152,17 @@ function renderIdleOrEmpty() {
 let reviewData = null;
 let reviewCatalog = {};
 let inReview = false;
+let reviewId;
+let reviewAction;
 
 function startReview(status) {
   // 已在确认视图中时不要重建列表，否则会清掉用户正在编辑的标签。
-  if (inReview && reviewData) return;
+  if (inReview && reviewData && reviewId === status.batchId) return;
+  closeTagMenu();
+  reviewId = status.batchId;
+  reviewAction = status.batchAction;
+  const actionLabel = { tag: 'actionTagOnly', move: 'actionMoveOnly', tag_move: 'actionTagMove' };
+  $('review-desc').textContent = t(actionLabel[reviewAction]) + ' · ' + t('reviewDesc');
   reviewData = (status.reviewItems || []).map(item => ({ ...item, tags: [...(item.tags || [])] }));
   reviewCatalog = status.catalog || {};
   inReview = true;
@@ -171,6 +181,7 @@ function syncReviewDraft() {
   if (!reviewData) return;
   send({
     type: 'ea.batch.review',
+    batchId: reviewId,
     items: reviewData.map(({ id, tags }) => ({ id, tags }))
   }).catch(() => {});
 }
@@ -190,7 +201,7 @@ function renderReview() {
     subject.title = subject.textContent;
     row.appendChild(subject);
 
-    const target = batchAction === 'tag'
+    const target = reviewAction === 'tag'
       ? null
       : item.tags
         .map(key => reviewCatalog[key])
@@ -343,35 +354,8 @@ async function poll() {
   }
 }
 
-// Selection is queried locally so `currentWindow` means exactly the window
-// this popup belongs to — a second window resting on another account can
-// never leak its selection into the batch again.
-async function scanSelectionHere() {
-  // The panel runs in its own window; scan the mail window it was opened
-  // from (?win=…). currentWindow would be the panel itself — always empty.
-  // The panel tab itself is the active tab of its window once opened, so
-  // never filter mail tabs by "active" — take the mail tabs of the origin
-  // window directly.
-  const originWindow = Number(new URLSearchParams(location.search).get('win'));
-  let tabs = Number.isFinite(originWindow) && originWindow > 0
-    ? await messenger.mailTabs.query({ windowId: originWindow })
-    : await messenger.mailTabs.query({});
-  if (!tabs.length) tabs = await messenger.mailTabs.query({});
-  if (!tabs.length) return [];
-
-  let list = await messenger.mailTabs.getSelectedMessages(tabs[0].id);
-  if (!list) return [];
-
-  const messages = [...(list.messages || [])];
-  while (list && list.id) {
-    try {
-      list = await messenger.messages.continueList(list.id);
-      messages.push(...(list.messages || []));
-    } catch {
-      break;
-    }
-  }
-  return messages.map(m => ({ id: m.id, subject: m.subject || '', author: m.author || '' }));
+function scanSelectionHere() {
+  return scanSelection(Number(new URLSearchParams(location.search).get('win')));
 }
 
 async function rescan() {
@@ -385,7 +369,7 @@ async function rescan() {
     if (status.phase !== 'reviewing') renderBatch(status);
     return;
   }
-  if (status.phase !== 'idle') await send({ type: 'ea.batch.reset' });
+  if (status.phase !== 'idle') await send({ type: 'ea.batch.reset', batchId: status.batchId });
   renderIdleOrEmpty();
 }
 
@@ -429,7 +413,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
 $('btn-start').addEventListener('click', async () => {
   const messages = await scanSelectionHere().catch(() => []);
-  const resp = await send({ type: 'ea.batch.startWith', messages });
+  const resp = await send({ type: 'ea.batch.startWith', messages, batchAction });
   if (resp && resp.alreadyRunning) {
     $('popup-body').classList.add('ea-shake');
     setTimeout(() => $('popup-body').classList.remove('ea-shake'), 300);
@@ -442,15 +426,14 @@ $('btn-start').addEventListener('click', async () => {
   }
 });
 
-$('btn-cancel').addEventListener('click', () => send({ type: 'ea.batch.cancel' }));
+$('btn-cancel').addEventListener('click', () => send({ type: 'ea.batch.cancel', batchId: runningId }));
 $('btn-refresh').addEventListener('click', rescan);
 $('btn-rescan-done').addEventListener('click', rescan);
 $('btn-rescan-cancelled').addEventListener('click', rescan);
 $('btn-retry').addEventListener('click', async () => {
-  // Use the same source-window scan as Start; background's global active scan
-  // would pick a different window's messages in multi-window setups.
+  // Keep Retry scoped to this panel's source window too.
   const messages = await scanSelectionHere().catch(() => []);
-  const resp = await send({ type: 'ea.batch.startWith', messages });
+  const resp = await send({ type: 'ea.batch.startWith', messages, batchAction });
   if (resp && resp.selectionEmpty) { selection = []; renderIdleOrEmpty(); }
   else schedulePoll(200);
 });
@@ -467,12 +450,12 @@ $('btn-apply').addEventListener('click', async () => {
   reviewData = null;
   inReview = false;
   schedulePoll(200);
-  await send({ type: 'ea.batch.apply', items });
+  await send({ type: 'ea.batch.apply', batchId: reviewId, items });
   schedulePoll(200);
 });
 $('btn-review-discard').addEventListener('click', async () => {
   reviewData = null;
   inReview = false;
-  await send({ type: 'ea.batch.reset' });
+  await send({ type: 'ea.batch.reset', batchId: reviewId });
   await rescan();
 });

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { PROVIDER_ENGINES } from '../src/providers/index.js';
 
 // Drive the real background message listener. A timed-out MOVE is already on
-// the server, but its destination entry appears only on the second query.
+// the server, but its destination entry appears only on the second post-MOVE query.
 for (const [folder, batchAction, skipTags, cancel = false] of [
   ['archive', 'move', false],
   ['auto', 'move', false],
@@ -63,8 +63,9 @@ for (const [folder, batchAction, skipTags, cancel = false] of [
         },
         async query(filter) {
           queries.push(filter);
-          if (cancel && queries.length === 2) await dispatch({ type: 'ea.batch.cancel' });
-          return { messages: queries.length === 1 ? [] : [{ id: 10 }] };
+          if (!moves) return { messages: [] }; // No pre-existing copy.
+          if (cancel && queries.length === 3) await dispatch({ type: 'ea.batch.cancel', batchId: status.batchId });
+          return { messages: queries.length === 2 ? [] : [{ id: 10 }] };
         }
       }
     };
@@ -74,9 +75,9 @@ for (const [folder, batchAction, skipTags, cancel = false] of [
     const status = await dispatch({ type: 'ea.batch.status' });
     assert.equal(status.phase, 'reviewing');
     assert.deepEqual(status.reviewItems[0].tags, [tag.key]);
-    const result = await dispatch({ type: 'ea.batch.apply', items: status.reviewItems });
+    const result = await dispatch({ type: 'ea.batch.apply', batchId: status.batchId, items: status.reviewItems });
     assert.equal(moves, 1);
-    assert.deepEqual(queries, Array(2).fill({
+    assert.deepEqual(queries, Array(3).fill({
       folderId: 'archive', headerMessageId: 'sample@example.invalid'
     }));
     assert.deepEqual([result.ok, result.moved, result.fail], [1, 1, 0]);

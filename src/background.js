@@ -5,6 +5,7 @@ import { ensureTagsExist } from './core/tags.js';
 import { getLanguage, t } from './core/i18n.js';
 import { initVersionTracking } from './core/updates.js';
 import { findMovedMessage, moveWithConfirmation, pendingMoveDestination } from './core/move.js';
+import { scanSelection } from './core/selection.js';
 
 console.log("Email Assistant: Background script loaded.");
 
@@ -79,12 +80,15 @@ function freshBatch(overrides = {}) {
   };
 }
 let batch = freshBatch();
+let nextBatchId = 1;
 let runningPromise = null; // non-null while analyze/apply workers are alive
 let tagsReady = null;      // resolves when initial tag migration finishes
 
 function batchStatus() {
   return {
     phase: batch.phase,
+    batchId: batch.batchId,
+    batchAction: batch.batchAction,
     current: batch.current,
     total: batch.total,
     ok: batch.ok,
@@ -137,14 +141,16 @@ async function batchConcurrency() {
   return Math.min(8, Math.max(1, Number(concurrency) || 1));
 }
 
-async function runAnalysis(messages, notify) {
+async function runAnalysis(messages, notify, batchAction) {
   const myBatch = freshBatch({
     phase: 'analyzing',
+    batchId: nextBatchId++,
+    batchAction,
     total: messages.length,
-    reviewItems: messages.map(m => ({ id: m.id, subject: m.subject || '', author: m.author || '', tags: [], failed: null })),
-    catalog: await tagCatalog()
+    reviewItems: messages.map(m => ({ id: m.id, subject: m.subject || '', author: m.author || '', tags: [], failed: null }))
   });
   batch = myBatch;
+  myBatch.catalog = await tagCatalog();
   if (notify) notifyBasic(t('notifyStart', { count: messages.length }));
   armAbort();
 
@@ -258,22 +264,22 @@ const sleepOrCancel = async (ms) => {
 const autoFolderCache = new Map();
 
 async function autoFolderIdFor(item, meta) {
-  const details = await messenger.messages.get(item.id);
+  // Time out individual reads, so a late response cannot resume this
+  // function and create a folder after its caller has stopped waiting.
+  const details = await withTimeout(messenger.messages.get(item.id), IMAP_TIMEOUT, 'Folder source');
+  checkCancel();
   const accountId = details.accountId || (details.folder && details.folder.accountId);
   if (!accountId) throw new Error('Message has no account');
   const cacheKey = `${accountId}/${meta.name}`;
   if (autoFolderCache.has(cacheKey)) return autoFolderCache.get(cacheKey);
 
-  const account = await messenger.accounts.get(accountId);
+  const account = await withTimeout(messenger.accounts.get(accountId), IMAP_TIMEOUT, 'Folder account');
+  checkCancel();
   const root = account && account.rootFolder;
   if (!root) throw new Error(`No root folder for account ${accountId}`);
 
-  let subFolders = [];
-  try {
-    subFolders = await messenger.folders.getSubFolders(root.id);
-  } catch (error) {
-    console.warn("Email Assistant: Could not list account folders:", error);
-  }
+  const subFolders = await withTimeout(messenger.folders.getSubFolders(root.id), IMAP_TIMEOUT, 'Folder list');
+  checkCancel();
   const existing = subFolders.find(f => f.name === meta.name);
   if (existing) {
     autoFolderCache.set(cacheKey, existing.id);
@@ -283,7 +289,7 @@ async function autoFolderIdFor(item, meta) {
   if (!messenger.folders || typeof messenger.folders.create !== 'function') {
     throw new Error('Folder creation unavailable (accountsFolders permission missing)');
   }
-  const created = await messenger.folders.create(root, meta.name);
+  const created = await withTimeout(messenger.folders.create(root, meta.name), IMAP_TIMEOUT, 'Folder create');
   console.log(`Email Assistant: Created folder ${accountId}/${meta.name}`);
   autoFolderCache.set(cacheKey, created.id);
   return created.id;
@@ -294,6 +300,7 @@ async function ensureTagDefinitions(keys, catalog) {
   const all = await messenger.messages.tags.list();
   const known = new Set(all.map(x => x.key));
   for (const key of keys) {
+    if (batch.cancelRequested) return;
     if (known.has(key)) continue;
     const meta = catalog[key];
     try {
@@ -331,10 +338,20 @@ const CANCELLED = Symbol('cancelled');
 const checkCancel = () => { if (batch.cancelRequested) throw CANCELLED; };
 
 async function applyReview(items, analysisStats = null) {
-  const { batchAction, maxAttempts } = await messenger.storage.local.get({
-    batchAction: DEFAULTS.batchAction,
-    maxAttempts: DEFAULTS.maxAttempts
+  // Reserve this review before the first await. Other windows can change the
+  // default action, but only the action shown in this review may run.
+  const myBatch = freshBatch({
+    phase: 'applying',
+    batchId: batch.batchId, batchAction: batch.batchAction,
+    total: items.length,
+    analysisFailed: analysisStats ? analysisStats.fail : 0,
+    failDetails: analysisStats ? [...analysisStats.failDetails] : [],
+    reviewItems: batch.reviewItems,
+    catalog: batch.catalog
   });
+  batch = myBatch;
+  const { batchAction } = myBatch;
+  const { maxAttempts } = await messenger.storage.local.get({ maxAttempts: DEFAULTS.maxAttempts });
   const doTag = batchAction !== 'move';
   const doMove = batchAction !== 'tag';
   const { noTagFailures = {} } = await messenger.storage.local.get({ noTagFailures: {} });
@@ -364,17 +381,8 @@ async function applyReview(items, analysisStats = null) {
   const failTag = failKeyMap[FAILED_TAG.key] || FAILED_TAG.key;
   const MAX_ATTEMPTS = Math.min(10, Math.max(1, Number(maxAttempts) || DEFAULTS.maxAttempts));
 
-  const myBatch = freshBatch({
-    phase: 'applying',
-    current: 0, total: items.length,
-    analysisFailed: analysisStats ? analysisStats.fail : 0,
-    failDetails: analysisStats ? [...analysisStats.failDetails] : [],
-    reviewItems: batch.reviewItems,
-    catalog: batch.catalog
-  });
-  batch = myBatch;
   autoFolderCache.clear();
-  await ensureTagDefinitions([...new Set(items.flatMap(i => i.tags || []))], myBatch.catalog);
+  if (!myBatch.cancelRequested) await ensureTagDefinitions([...new Set(items.flatMap(i => i.tags || []))], myBatch.catalog);
 
   const sleep = sleepOrCancel;
   const IMAP_DELAY = 500; // breathing room around IMAP operations
@@ -382,6 +390,22 @@ async function applyReview(items, analysisStats = null) {
   const applyMove = async (item, destId) => {
     await sleep(IMAP_DELAY);
     checkCancel();
+    if (pendingMoveDestination(item) == null) {
+      const src = await withTimeout(messenger.messages.get(item.id), IMAP_TIMEOUT, 'Pre-move read');
+      checkCancel();
+      const hmid = src.headerMessageId || src.headers?.['message-id']?.[0];
+      // An existing copy may be the only visible match while IMAP is
+      // processing the MOVE. Only a proven empty result allows a later
+      // header lookup to confirm the move or reapply tags.
+      item.hmid = null;
+      if (hmid) {
+        const page = await withTimeout(messenger.messages.query({
+          folderId: destId, headerMessageId: hmid
+        }), 10000, 'Pre-move query');
+        checkCancel();
+        if (page && !page.id && page.messages?.length === 0) item.hmid = hmid;
+      }
+    }
     const confirmed = await moveWithConfirmation(messenger.messages, item, destId, withTimeout, IMAP_TIMEOUT);
     myBatch.moved += 1;
     if (doTag && item.tagApplied) await reapplyTagsAtDestination(item, item.hmid, destId, confirmed);
@@ -395,8 +419,12 @@ async function applyReview(items, analysisStats = null) {
     if (pendingDest != null) return applyMove(item, pendingDest);
 
     if (doTag && !item.tagApplied) {
-      const details0 = await withTimeout(messenger.messages.get(item.id), IMAP_TIMEOUT, "Tag read");
-      const account = details0.accountId || (details0.folder && details0.folder.accountId);
+      // Read after the delay so edits made while waiting survive the merge.
+      await sleep(IMAP_DELAY);
+      checkCancel();
+      const details = await withTimeout(messenger.messages.get(item.id), IMAP_TIMEOUT, "Tag read");
+      checkCancel();
+      const account = details.accountId || (details.folder && details.folder.accountId);
       if (account) item.accountId = account;
       const builtinReason = account && builtinNoTag[account];
       const learnedSkip = account && noTagAccounts.includes(account);
@@ -409,9 +437,6 @@ async function applyReview(items, analysisStats = null) {
         myBatch.skippedNotes.push(`#${item.idx} ${item.subject || ''} · ${accountEmail[account] || account} · ${t(builtinReason || 'tagUnsupportedNote')}`);
         myBatch.lastSubject = t('tagSkippedLine', { subject: item.subject || '' });
       } else {
-        await sleep(IMAP_DELAY);
-        checkCancel();
-        const details = details0;
         const merged = new Set([...(details.tags || []), ...item.tags]);
         await withTimeout(messenger.messages.update(item.id, { tags: Array.from(merged) }), IMAP_TIMEOUT, "Tag write");
         // Verify the tags really landed. Thunderbird settles writes
@@ -445,11 +470,7 @@ async function applyReview(items, analysisStats = null) {
     if (doMove) {
       const target = moveTargetFor(item, myBatch.catalog);
       if (target) {
-        const destId = target.folderAuto ? await withTimeout(autoFolderIdFor(item, target), IMAP_TIMEOUT, "Folder resolve") : target.folderId;
-        if (!item.hmid) {
-          const src = await withTimeout(messenger.messages.get(item.id), IMAP_TIMEOUT, "Pre-move read");
-          item.hmid = src.headerMessageId || src.headers && src.headers['message-id'] && src.headers['message-id'][0];
-        }
+        const destId = target.folderAuto ? await autoFolderIdFor(item, target) : target.folderId;
         await applyMove(item, destId);
       } else if (!doTag) {
         throw new Error('No tag with a target folder');
@@ -539,6 +560,7 @@ async function applyReview(items, analysisStats = null) {
       await sleep(IMAP_DELAY);
       checkCancel();
       const details = await withTimeout(messenger.messages.get(item.id), IMAP_TIMEOUT, "Fail-tag read");
+      checkCancel();
       const merged = new Set([...(details.tags || []), failTag]);
       await withTimeout(messenger.messages.update(item.id, { tags: Array.from(merged) }), IMAP_TIMEOUT, "Tag write");
     } catch (error) {
@@ -557,49 +579,19 @@ async function applyReview(items, analysisStats = null) {
   return batchStatus();
 }
 
-// A MessageList only holds one page of messages; keep pulling until exhausted.
-async function allListMessages(list) {
-  const messages = [...(list.messages || [])];
-  while (list && list.id) {
-    try {
-      list = await messenger.messages.continueList(list.id);
-      messages.push(...(list.messages || []));
-    } catch {
-      break;
-    }
-  }
-  return messages;
-}
-
-async function scanSelection(windowId) {
-  let tabs = [];
-  if (Number.isFinite(windowId) && windowId > 0) {
-    tabs = await messenger.mailTabs.query({ windowId });
-  }
-  if (!tabs.length) tabs = await messenger.mailTabs.query({ active: true });
-  if (!tabs.length) tabs = await messenger.mailTabs.query({});
-  if (!tabs.length) return [];
-
-  const list = await messenger.mailTabs.getSelectedMessages(tabs[0].id);
-  if (!list) return [];
-
-  const messages = await allListMessages(list);
-  return messages.map(m => ({
-    id: m.id,
-    subject: m.subject || '',
-    author: m.author || ''
-  }));
-}
-
-async function startBatchWith(messages, notify) {
+async function startBatchWith(messages, notify, batchAction) {
   if (tagsReady) await tagsReady;
-  if (['analyzing', 'applying'].includes(batch.phase) || runningPromise) {
+  if (batchAction === undefined) {
+    ({ batchAction } = await messenger.storage.local.get({ batchAction: DEFAULTS.batchAction }));
+  }
+  if (!['tag', 'move', 'tag_move'].includes(batchAction)) batchAction = DEFAULTS.batchAction;
+  if (['analyzing', 'reviewing', 'applying'].includes(batch.phase) || runningPromise) {
     return { alreadyRunning: true, ...batchStatus() };
   }
   if (!messages.length) {
     return { selectionEmpty: true, ...batchStatus() };
   }
-  const promise = runAnalysis(messages, notify)
+  const promise = runAnalysis(messages, notify, batchAction)
     .catch(err => {
       console.error("Email Assistant: Analysis crashed:", err);
       batch.phase = 'error';
@@ -610,9 +602,19 @@ async function startBatchWith(messages, notify) {
   return batchStatus();
 }
 
-async function startBatch(windowId) {
-  const messages = await scanSelection(windowId);
-  return startBatchWith(messages, false);
+function reviewedItems(msg) {
+  if (batch.phase !== 'reviewing' || runningPromise || msg.batchId !== batch.batchId) return null;
+  const rows = batch.reviewItems.map((item, i) => ({ ...item, n: i + 1 })).filter(item => !item.failed);
+  if (!Array.isArray(msg.items) || !rows.length || msg.items.length !== rows.length) return null;
+  const seen = new Set();
+  for (const [i, row] of rows.entries()) {
+    const item = msg.items[i];
+    if (item?.id !== row.id || seen.has(row.id) || !Array.isArray(item.tags) ||
+        item.tags.some(key => !Object.hasOwn(batch.catalog, key) || batch.catalog[key].reserved)) return null;
+    seen.add(row.id);
+    row.tags = [...item.tags];
+  }
+  return rows;
 }
 
 function guardApply(promise) {
@@ -632,18 +634,21 @@ function guardApply(promise) {
 messenger.runtime.onMessage.addListener((msg) => {
   switch (msg && msg.type) {
     case 'ea.batch.start':
-      return startBatch(msg.windowId);
+      return scanSelection(msg.windowId).then(messages => startBatchWith(messages, false, msg.batchAction));
     case 'ea.batch.startWith':
-      return startBatchWith(msg.messages || [], false);
-    case 'ea.batch.apply':
-      return guardApply(applyReview(msg.items || [], {
+      return startBatchWith(msg.messages || [], false, msg.batchAction);
+    case 'ea.batch.apply': {
+      const items = reviewedItems(msg);
+      if (!items) return Promise.resolve(batchStatus());
+      return guardApply(applyReview(items, {
         fail: batch.analysisFailed || 0,
         failDetails: batch.analysisFailDetails || []
       }));
+    }
     case 'ea.batch.review':
       // Persist the user's tag edits for the open review; the panel may be
       // closed before Apply, and reopening it must not lose those edits.
-      if (batch.phase === 'reviewing') {
+      if (batch.phase === 'reviewing' && msg.batchId === batch.batchId) {
         const tagsById = new Map((msg.items || []).map(i => [i.id, i.tags || []]));
         for (const item of batch.reviewItems) {
           if (tagsById.has(item.id)) item.tags = [...tagsById.get(item.id)];
@@ -653,6 +658,7 @@ messenger.runtime.onMessage.addListener((msg) => {
     case 'ea.batch.status':
       return Promise.resolve(batchStatus());
     case 'ea.batch.cancel':
+      if (msg.batchId !== batch.batchId) return Promise.resolve(batchStatus());
       if (['analyzing', 'applying'].includes(batch.phase)) {
         batch.cancelRequested = true;
         triggerAbort();
@@ -661,9 +667,8 @@ messenger.runtime.onMessage.addListener((msg) => {
       }
       return Promise.resolve(batchStatus());
     case 'ea.batch.reset':
-      // Force-reset is always allowed once no worker is alive. A stale
-      // 'applying' phase from a crash must not lock the extension forever.
-      if (!runningPromise) batch = freshBatch();
+      // A stopped worker may be reset, but a stale panel must never reset a newer review.
+      if (!runningPromise && msg.batchId === batch.batchId) batch = freshBatch();
       return Promise.resolve(batchStatus());
     case 'ea.tags.ensure':
       return (tagsReady || Promise.resolve()).then(() => ensureTagsExist());
