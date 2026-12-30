@@ -568,10 +568,9 @@ function openTagModal(index) {
   openModal($('tag-modal'), $('tag-name'));
 }
 
-let folderCache = null;
+let folderGeneration = 0;
 
 async function loadFolders() {
-  if (folderCache) return folderCache;
   const options = [];
   try {
     const accounts = await messenger.accounts.list(true);
@@ -586,13 +585,22 @@ async function loadFolders() {
   } catch (err) {
     console.error('Email Assistant: Could not list folders:', err);
   }
-  folderCache = options;
   return options;
 }
 
-async function fillFolderSelect(selectedId) {
+export async function fillFolderSelect(selectedId) {
   const select = $('tag-folder');
+  const generation = ++folderGeneration;
+  // Saving before accounts.list settles must use this tag's destination.
+  const saved = selectedId || 'auto';
+  renderFolderOptions(select, saved, [], saved, true);
   const folders = await loadFolders();
+  if (generation !== folderGeneration) return;
+  // Keep an explicit edit made while waiting for the server.
+  renderFolderOptions(select, saved, folders, select.value || saved, false);
+}
+
+function renderFolderOptions(select, saved, folders, selection, loading) {
   select.replaceChildren();
 
   const auto = el('option', null, t('tagFolderAuto'));
@@ -606,10 +614,14 @@ async function fillFolderSelect(selectedId) {
   for (const folder of folders) {
     const option = el('option', null, folder.label);
     option.value = folder.id;
-    if (folder.id === selectedId) option.selected = true;
     select.appendChild(option);
   }
-  select.value = ['auto', 'none'].includes(selectedId) || folders.some(f => f.id === selectedId) ? selectedId : 'auto';
+  if (!['auto', 'none'].includes(saved) && !folders.some(f => f.id === saved)) {
+    const keep = el('option', null, t(loading ? 'tagFolderLoading' : 'tagFolderUnavailable'));
+    keep.value = saved;
+    select.appendChild(keep);
+  }
+  select.value = selection;
 }
 
 function renderColorPresets() {

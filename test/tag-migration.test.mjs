@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { initVersionTracking } from '../src/core/updates.js';
 import { ensureTagsExist } from '../src/core/tags.js';
 
 function fixture(t, initial, settings = {}) {
@@ -80,4 +81,21 @@ test('a failed storage write does not block a later migration retry', async t =>
   await ensureTagsExist();
   assert.equal(stored.tagKeys.work, 'work');
   assert.deepEqual(writes, [['create', 'work', 'Work']]);
+});
+
+test('an upgrade and restart preserve folder choices, manual keys and account exceptions', async t => {
+  const settings = {
+    customTags: [{ ...work, folder: 'archive' }, { key: 'personal', name: 'Personal', folder: 'none' }],
+    noTagAccounts: ['fixture'], noTagFailures: { fixture: 3 }, batchAction: 'tag_move'
+  };
+  const { stored, writes } = fixture(t, [failure, { key: 'manual', tag: 'Work' }], {
+    ...structuredClone(settings), lastSeenVersion: '0.0.28', tagKeys: { work: 'manual' }
+  });
+  globalThis.messenger.runtime = { getManifest: () => ({ version: '0.0.29' }) };
+  const startup = () => Promise.all([initVersionTracking(), ensureTagsExist()]);
+  assert.deepEqual((await startup())[0], { previous: '0.0.28', current: '0.0.29' });
+  assert.equal((await startup())[0], null);
+  for (const [key, value] of Object.entries(settings)) assert.deepEqual(stored[key], value);
+  assert.equal(stored.tagKeys.work, 'manual');
+  assert.deepEqual(writes, [['create', 'personal', 'Personal']]);
 });
