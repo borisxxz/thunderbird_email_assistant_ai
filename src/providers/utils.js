@@ -1,3 +1,5 @@
+import { accessFor } from '../core/automation.js';
+
 // Extract a JSON object by scanning for balanced braces while respecting
 // strings and escapes. Greedy first-{/last-} slicing breaks when the model
 // appends commentary containing "}" after the JSON.
@@ -49,7 +51,7 @@ export function parseJsonResponse(label, rawText) {
   try {
     return JSON.parse(extractJson(rawText));
   } catch (error) {
-    console.error(`${label} Error: could not parse JSON from response:`, rawText);
+    console.error(`${label} Error: could not parse JSON response.`);
     return null;
   }
 }
@@ -62,12 +64,12 @@ export function isAbortError(error) {
 // want cancellation without a timeout can pass Infinity.
 export const LLM_TIMEOUT_MS = 120000;
 
-export async function postJson(label, url, headers, body, timeoutMs = LLM_TIMEOUT_MS) {
+export async function postJson(label, url, headers, body, timeoutMs = LLM_TIMEOUT_MS, detached = false) {
   const controller = new AbortController();
   // Capture the controller that this request registered on. armAbort() may
   // replace the module-level one while the request is in flight; the listener
   // must still be attached to (and removed from) the original signal.
-  const sourceAbort = currentAbort;
+  const sourceAbort = detached ? null : currentAbort;
   // Forward the source signal's reason (an AbortError DOMException), not the
   // Event object: fetch rejects with signal.reason, and providers detect
   // cancellation via error.name === 'AbortError'.
@@ -83,7 +85,10 @@ export async function postJson(label, url, headers, body, timeoutMs = LLM_TIMEOU
   }
   let response;
   try {
-    response = await fetch(url, { method: 'POST', headers, body: JSON.stringify(body), signal: controller.signal });
+    if (globalThis.messenger?.permissions && !await messenger.permissions.contains(accessFor(url))) {
+      throw new Error('Host access required. Open settings and save the provider again.');
+    }
+    response = await fetch(url, { redirect: 'error', credentials: 'omit', method: 'POST', headers, body: JSON.stringify(body), signal: controller.signal });
   } catch (error) {
     // Batch cancel must stay distinguishable from a provider failure.
     if (isAbortError(error) && !(sourceAbort && sourceAbort.signal.aborted)) {
@@ -95,8 +100,7 @@ export async function postJson(label, url, headers, body, timeoutMs = LLM_TIMEOU
     if (sourceAbort) sourceAbort.signal.removeEventListener('abort', relay);
   }
   if (!response.ok) {
-    const detail = await response.text().catch(() => '');
-    throw new Error(`API request failed: ${response.status} ${response.statusText} ${detail}`.trim());
+    throw new Error(`API request failed: ${response.status} ${response.statusText}`);
   }
   return response.json();
 }

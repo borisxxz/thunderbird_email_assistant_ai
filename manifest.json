@@ -20,7 +20,9 @@
     "notifications",
     "messagesTags",
     "messagesTagsList",
-    "mailTabs",
+    "mailTabs"
+  ],
+  "optional_permissions": [
     "http://*/*",
     "https://*/*"
   ],

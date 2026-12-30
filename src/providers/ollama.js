@@ -30,11 +30,11 @@ async function analyze(settings, structuredData, customTags) {
       format: "json",
       stream: false,
       ...(Object.keys(options).length ? { options } : {})
-    });
+    }, undefined, settings.incoming === true);
     return parseJsonResponse('Ollama', result.response);
   } catch (error) {
     if (isAbortError(error)) throw error;
-    console.error(`Ollama Error (URL: ${baseUrl}, model: ${model}):`, error);
+    console.error(`Ollama Error`);
     throw error;
   }
 }
@@ -56,7 +56,7 @@ async function summarize(settings, prompt, systemPrompt = SYSTEM_PROMPT_SUMMARY)
     return result.response;
   } catch (error) {
     if (isAbortError(error)) throw error;
-    console.error(`Ollama summarize error (URL: ${baseUrl}, model: ${model}):`, error);
+    console.error(`Ollama summarize error`);
     throw error;
   }
 }

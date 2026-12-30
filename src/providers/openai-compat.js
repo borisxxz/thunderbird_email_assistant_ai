@@ -52,11 +52,11 @@ export function createOpenAICompatAdapter(providerKey) {
         response_format: { type: "json_object" },
         ...(gen.temperature !== undefined && { temperature: gen.temperature }),
         ...(gen.maxTokens !== undefined && { max_tokens: gen.maxTokens })
-      });
+      }, undefined, settings.incoming === true);
       return parseJsonResponse(label, result && result.choices && result.choices[0] && result.choices[0].message && result.choices[0].message.content);
     } catch (error) {
       if (isAbortError(error)) throw error;
-      console.error(`${label} Error (URL: ${cred.baseUrl}, model: ${cred.model}):`, error);
+      console.error(`${label} Error`);
       throw error;
     }
   }
@@ -79,7 +79,7 @@ export function createOpenAICompatAdapter(providerKey) {
       return result && result.choices && result.choices[0] && result.choices[0].message && result.choices[0].message.content;
     } catch (error) {
       if (isAbortError(error)) throw error;
-      console.error(`${label} summarize error (URL: ${cred.baseUrl}, model: ${cred.model}):`, error);
+      console.error(`${label} summarize error`);
       throw error;
     }
   }

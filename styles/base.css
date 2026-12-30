@@ -22,9 +22,20 @@ button { font-family: inherit; }
 .ea-u-text3 { color: var(--text-3); }
 
 :focus-visible {
-  outline: none;
+  outline: 2px solid var(--focus-ring-color);
+  outline-offset: 2px;
   box-shadow: var(--focus-ring);
 }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; }
+}
+@media (forced-colors: active) {
+  [aria-checked="true"], [aria-selected="true"] { border: 2px solid Highlight !important; }
+}
+body { overflow-wrap: anywhere; }
+.ea-btn[class] { white-space: normal; min-height: var(--control-h-md); height: auto; padding-block: 7px; }
+.ea-btn.ea-btn--xl, .ea-btn.ea-btn--lg { min-height: 44px; }
 
 /* ---------- 按钮 ---------- */
 .ea-btn {
@@ -250,6 +261,8 @@ button.ea-chip.is-applied {
 }
 .ea-modal.is-open { display: flex; animation: ea-fade var(--dur-base) var(--ease-out); }
 .ea-modal__panel {
+  max-height: calc(100vh - 24px);
+  overflow: auto;
   width: min(480px, calc(100vw - 48px));
   background: var(--surface);
   border: 1px solid var(--border-1);

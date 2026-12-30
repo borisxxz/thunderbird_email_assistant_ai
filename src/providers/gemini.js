@@ -47,11 +47,11 @@ async function analyze(settings, structuredData, customTags) {
       systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
       contents: [{ parts: [{ text: prompt }] }],
       generationConfig: generation
-    });
+    }, undefined, settings.incoming === true);
     return parseJsonResponse('Gemini', result && result.candidates && result.candidates[0] && result.candidates[0].content && result.candidates[0].content.parts && result.candidates[0].content.parts[0] && result.candidates[0].content.parts[0].text);
   } catch (error) {
     if (isAbortError(error)) throw error;
-    console.error(`Gemini Error (URL: ${cfg.baseUrl}, model: ${cfg.model}):`, error);
+    console.error(`Gemini Error`);
     throw error;
   }
 }
@@ -73,7 +73,7 @@ async function summarize(settings, prompt, systemPrompt = SYSTEM_PROMPT_SUMMARY)
     return result && result.candidates && result.candidates[0] && result.candidates[0].content && result.candidates[0].content.parts && result.candidates[0].content.parts[0] && result.candidates[0].content.parts[0].text;
   } catch (error) {
     if (isAbortError(error)) throw error;
-    console.error(`Gemini summarize error (URL: ${cfg.baseUrl}, model: ${cfg.model}):`, error);
+    console.error(`Gemini summarize error`);
     throw error;
   }
 }

@@ -2,10 +2,9 @@ import { PROVIDERS, providerSettings } from './config.js';
 import { trimBaseUrl } from '../providers/utils.js';
 
 async function getJson(url, headers) {
-  const resp = await fetch(url, { method: 'GET', headers });
+  const resp = await fetch(url, { redirect: 'error', credentials: 'omit', method: 'GET', headers });
   if (!resp.ok) {
-    const text = await resp.text().catch(() => '');
-    throw new Error(`${resp.status} ${resp.statusText}${text ? ' — ' + text.slice(0, 200) : ''}`);
+    throw new Error(`${resp.status} ${resp.statusText}`);
   }
   return resp.json();
 }
@@ -21,14 +20,13 @@ function ollamaTagsUrl(baseUrl) {
 // A connection test only needs an HTTP success — custom gateways may return
 // plain text or an empty body, which is still a working connection.
 async function postOk(url, headers, body) {
-  const resp = await fetch(url, {
+  const resp = await fetch(url, { redirect: 'error', credentials: 'omit',
     method: 'POST',
     headers,
     body: JSON.stringify(body)
   });
   if (!resp.ok) {
-    const text = await resp.text().catch(() => '');
-    throw new Error(`${resp.status} ${resp.statusText}${text ? ' — ' + text.slice(0, 200) : ''}`);
+    throw new Error(`${resp.status} ${resp.statusText}`);
   }
   return true;
 }

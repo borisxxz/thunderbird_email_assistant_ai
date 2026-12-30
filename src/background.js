@@ -1,3 +1,4 @@
+import { incomingHandler } from './core/incoming.js';
 import { analyzeMessage } from './core/processor.js';
 import { armAbort, triggerAbort } from './providers/utils.js';
 import { DEFAULTS, FAILED_TAG } from './core/config.js';
@@ -695,6 +696,10 @@ messenger.runtime.onMessage.addListener((msg) => {
 // --- Initialize ---
 // Wait for migration before batches can start; tagKeys must be ready.
 tagsReady = ensureTagsExist().catch(err => console.error('Email Assistant: tag init failed:', err));
+
+// A manual review takes precedence over background rules for the same message.
+messenger.messages.onNewMailReceived?.addListener(incomingHandler(tagsReady, id =>
+  ['analyzing', 'reviewing', 'applying'].includes(batch.phase) && batch.reviewItems.some(item => item.id === id)));
 
 // Show the release notes once after an actual version increase.
 initVersionTracking()

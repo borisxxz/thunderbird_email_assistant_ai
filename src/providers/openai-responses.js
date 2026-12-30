@@ -78,14 +78,14 @@ async function analyze(settings, structuredData, customTags) {
       store: false,
       ...(gen.temperature !== undefined && { temperature: gen.temperature }),
       ...(gen.maxTokens !== undefined && { max_output_tokens: gen.maxTokens })
-    });
+    }, undefined, settings.incoming === true);
     const failure = result ? responseError(result) : 'Empty response';
     if (failure) throw new Error(failure);
     const rawText = extractResponseText(result);
     return rawText ? parseJsonResponse('OpenAI', rawText) : null;
   } catch (error) {
     if (isAbortError(error)) throw error;
-    console.error(`OpenAI Error (URL: ${cred.baseUrl}, model: ${cred.model}):`, error);
+    console.error(`OpenAI Error`);
     throw error;
   }
 }
@@ -109,7 +109,7 @@ async function summarize(settings, prompt, systemPrompt = SYSTEM_PROMPT_SUMMARY)
     return extractResponseText(result);
   } catch (error) {
     if (isAbortError(error)) throw error;
-    console.error(`OpenAI summarize error (URL: ${cred.baseUrl}, model: ${cred.model}):`, error);
+    console.error(`OpenAI summarize error`);
     throw error;
   }
 }

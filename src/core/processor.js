@@ -1,3 +1,4 @@
+import { CLASSIC_TAGS } from './automation.js';
 import { DEFAULTS } from './config.js';
 import { findEmailParts } from './analysis.js';
 import { PROVIDER_ENGINES } from '../providers/index.js';
@@ -20,6 +21,14 @@ export function tagsFromAnalysis(analysis, customTags) {
       tagKeys.add(tag.key);
     }
   }
+  // Keep these relationships scoped to unchanged opt-in rules. A custom
+  // rule using the same key retains its own semantics.
+  const classic = key => customTags.some(tag => tag.key === key &&
+    CLASSIC_TAGS.some(rule => rule.key === key && rule.prompt === tag.prompt));
+  if (classic('is_scam') && ['spf_fail', 'dkim_fail'].some(k => classic(k) && tagKeys.has(k))) {
+    tagKeys.add('is_scam');
+  }
+  if (classic('tagged') && customTags.some(tag => typeof analysis[tag.key] === 'boolean')) tagKeys.add('tagged');
   return tagKeys;
 }
 

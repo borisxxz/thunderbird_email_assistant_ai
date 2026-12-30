@@ -1,3 +1,4 @@
+import { accessFor, autoDestination, allowsAuto, missingPresets } from '../core/automation.js';
 import { DEFAULTS, PROVIDERS, providerSettings, officialHost } from '../core/config.js';
 import { listModels, testConnection } from '../core/connection.js';
 import { getLanguage, setLanguage, t, LANGUAGES } from '../core/i18n.js';
@@ -65,6 +66,12 @@ function applyStaticTexts() {
   $('main-nav').setAttribute('aria-label', t('navAria'));
   $('provider-grid').setAttribute('aria-label', t('providerAria'));
   $('nav-providers').textContent = t('navProviders');
+  $('nav-auto').textContent = t('navAuto');
+  $('auto-title').textContent = t('autoTitle');
+  $('auto-desc').textContent = t('autoDesc');
+  $('auto-save').textContent = t('autoSave');
+  $('auto-stop').textContent = t('autoStop');
+  $('btn-presets').textContent = t('presets');
   $('nav-tags').textContent = t('navTags');
   $('providers-title').textContent = t('providersTitle');
   $('providers-desc').textContent = t('providersDesc');
@@ -130,6 +137,88 @@ function renderLanguageSeg() {
 }
 
 // ---------- 导航 ----------
+async function requestHost(url) {
+  const access = accessFor(url);
+  if (!access) throw new Error(t('baseUrlInvalid'));
+  if (!await messenger.permissions.request(access)) throw new Error(t('hostDenied'));
+}
+
+let autoRevision = 0;
+let snapshot;
+async function renderAutomation() {
+  const revision = ++autoRevision;
+  const root = $('auto-accounts');
+  root.replaceChildren();
+  $('auto-save').disabled = true;
+  $('auto-destination').textContent = '';
+  try {
+    const [stored, accounts] = await Promise.all([
+      messenger.storage.local.get({ ...DEFAULTS, autoTag: null }), messenger.accounts.list(false)
+    ]);
+    if (revision !== autoRevision) return;
+    const dest = autoDestination(stored);
+    snapshot = { dest, previous: stored.autoTag };
+    $('auto-destination').textContent = dest
+      ? `${PROVIDERS[dest.provider].label} · ${dest.model} · ${dest.url}` : t('autoMissing');
+    for (const account of accounts) {
+      if (!account.id || account.type === 'none') continue;
+      const label = el('label');
+      const box = el('input');
+      box.type = 'checkbox';
+      box.value = account.id;
+      box.disabled = !dest;
+      box.checked = allowsAuto(stored, account.id);
+      label.append(box, el('span', null, account.name || account.id));
+      root.appendChild(label);
+    }
+    $('auto-save').disabled = !dest || !root.childElementCount;
+    if (!root.childElementCount) root.textContent = t('autoUnavailable');
+  } catch {
+    if (revision === autoRevision) root.textContent = t('autoUnavailable');
+  }
+}
+
+async function saveAutomation(stop) {
+  const revision = ++autoRevision;
+  const accounts = stop ? [] : [...$('auto-accounts').querySelectorAll(':checked')].map(box => box.value);
+  $('auto-save').disabled = true;
+  try {
+    if (accounts.length) {
+      await requestHost(snapshot.dest.url);
+      const stored = await messenger.storage.local.get({ ...DEFAULTS, autoTag: null });
+      if (revision !== autoRevision) return;
+      if (JSON.stringify(snapshot) !== JSON.stringify({ dest: autoDestination(stored), previous: stored.autoTag })) {
+        throw new Error(t('autoChanged'));
+      }
+    }
+    await messenger.storage.local.set({ autoTag: accounts.length ? { ...snapshot.dest, accounts } : null });
+    showToast('success', t('toastSaved'));
+  } catch (error) {
+    showToast('danger', error.message, true);
+  } finally {
+    if (revision === autoRevision) renderAutomation();
+  }
+}
+
+async function addPresets() {
+  const button = $('btn-presets');
+  button.disabled = true;
+  try {
+    const stored = await messenger.storage.local.get({ customTags: DEFAULTS.customTags });
+    const added = missingPresets(stored.customTags);
+    const updated = [...stored.customTags, ...added];
+    if (added.length) {
+      await messenger.storage.local.set({ customTags: updated });
+      await messenger.runtime.sendMessage({ type: 'ea.tags.ensure' });
+    }
+    showToast('success', t('presetsDone', { count: added.length }));
+    customTags = updated;
+    renderTagList();
+  } catch (error) {
+    showToast('danger', t('toastSaveFailed', { message: error.message }), true);
+  } finally { button.disabled = false; }
+}
+
 function setupNav() {
   const tabs = [...document.querySelectorAll('.ea-nav__item')];
   tabs.forEach((tab) => {
@@ -142,7 +231,8 @@ function setupNav() {
   });
 }
 function activateNav(name) {
-  for (const key of ['providers', 'tags']) {
+  if (name === 'auto') renderAutomation();
+  for (const key of ['providers', 'tags', 'auto']) {
     const tab = $(`nav-${key}`);
     const panel = $(`panel-${key}`);
     const active = key === name;
@@ -181,6 +271,7 @@ function renderProviderGrid() {
 
     card.addEventListener('click', () => selectProvider(key));
     card.addEventListener('keydown', (e) => {
+      if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); selectProvider(key); return; }
       const deltas = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 };
       if (e.key in deltas) {
         e.preventDefault();
@@ -194,9 +285,11 @@ function renderProviderGrid() {
 }
 
 function selectProvider(key) {
+  if (settings.provider === key) return;
   formGeneration++; // stale fetch/test responses from the previous provider are ignored
   settings.provider = key;
   renderProviderGrid();
+  $('provider-grid').querySelector('[aria-checked="true"]').focus();
   renderProviderPanel();
 }
 
@@ -288,16 +381,22 @@ function renderProviderPanel() {
   // 提示区
   if (key === 'ollama') {
     const local = el('div', 'ea-note ea-note--local');
-    local.appendChild(icons.check());
-    const noteText = el('span', null, t('localPrivacyNote'));
-    local.appendChild(noteText);
+    const noteText = el('span');
+    const updateLocal = () => {
+      const host = accessFor(urlInput.value)?.origins[0];
+      const loopback = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])\//.test(host);
+      noteText.textContent = t(loopback ? 'localPrivacyNote' : 'remoteOllama');
+      local.className = loopback ? 'ea-note ea-note--local' : 'ea-note ea-note--privacy';
+      local.replaceChildren(loopback ? icons.check() : icons.warn(), noteText);
+    };
+    urlInput.addEventListener('input', updateLocal);
+    updateLocal();
     form.appendChild(local);
 
     const details = el('details', 'ea-details');
     const summary = el('summary', null, t('ollamaHelpLink'));
     const p = el('p', null, t('ollamaHelpBody'));
-    const code = el('pre', 'ea-code', "OLLAMA_ORIGINS='*' ollama serve");
-    details.append(summary, p, code);
+    details.append(summary, p);
     form.appendChild(details);
   } else if (meta.privacyNote) {
     const privacy = el('div', 'ea-note ea-note--privacy');
@@ -422,7 +521,10 @@ function renderProviderPanel() {
     const gen = ++formGeneration;
     fetchModelsBtn.classList.add('is-loading');
     try {
-      const models = await listModels(currentValues());
+      const values = currentValues();
+      await requestHost(values[baseUrlField]);
+      if (gen !== formGeneration) return;
+      const models = await listModels(values);
       if (gen !== formGeneration) return;
       modelDatalist.textContent = '';
       for (const model of models) {
@@ -440,7 +542,7 @@ function renderProviderPanel() {
       }
       showToast('danger', t('fetchModelsFailed', { message: msg }), true);
     } finally {
-      if (gen === formGeneration) fetchModelsBtn.classList.remove('is-loading');
+      fetchModelsBtn.classList.remove('is-loading');
     }
   });
 
@@ -448,7 +550,10 @@ function renderProviderPanel() {
     const gen = ++formGeneration;
     testBtn.classList.add('is-loading');
     try {
-      await testConnection(currentValues());
+      const values = currentValues();
+      await requestHost(values[baseUrlField]);
+      if (gen !== formGeneration) return;
+      await testConnection(values);
       if (gen !== formGeneration) return;
       showToast('success', t('testOk', { provider: meta.label }));
     } catch (err) {
@@ -459,7 +564,7 @@ function renderProviderPanel() {
       }
       showToast('danger', t('testFailed', { message: msg }), true);
     } finally {
-      if (gen === formGeneration) testBtn.classList.remove('is-loading');
+      testBtn.classList.remove('is-loading');
     }
   });
 
@@ -490,7 +595,14 @@ function renderProviderPanel() {
     }
 
     try {
-      await messenger.storage.local.set(values);
+      const gen = ++formGeneration;
+      await requestHost(values[baseUrlField]);
+      const saved = await messenger.storage.local.get(DEFAULTS);
+      if (gen !== formGeneration || JSON.stringify(currentValues()) !== JSON.stringify(values)) return;
+      const changed = saved.provider !== key || [apiKeyField, modelField, baseUrlField].some(field =>
+        Object.hasOwn(values, field) && values[field] !== saved[field]);
+      await messenger.storage.local.set(changed ? { ...values, autoTag: null } : values);
+      if (!$('panel-auto').hidden) renderAutomation();
       Object.assign(settings, values);
       showToast('success', t('toastSaved'));
     } catch (err) {
@@ -557,6 +669,7 @@ function renderTagList() {
 function openTagModal(index) {
   editingIndex = index;
   applyStaticTexts();
+  if (!$('panel-auto').hidden) renderAutomation();
   const tag = index >= 0 ? customTags[index] : null;
   $('tag-name').value = tag ? tag.name : '';
   $('tag-key').value = tag ? tag.key : '';
@@ -821,6 +934,7 @@ function confirmDeleteTag(index) {
 // ---------- 全量渲染 ----------
 function renderAll() {
   applyStaticTexts();
+  if (!$('panel-auto').hidden) renderAutomation();
   renderLanguageSeg();
   renderProviderGrid();
   renderProviderPanel();
@@ -836,6 +950,9 @@ document.addEventListener('DOMContentLoaded', async () => {
   customTags = tags;
 
   setupNav();
+  $('auto-save').addEventListener('click', () => saveAutomation(false));
+  $('auto-stop').addEventListener('click', () => saveAutomation(true));
+  $('btn-presets').addEventListener('click', addPresets);
   renderAll();
   messenger.runtime.sendMessage({ type: 'ea.tags.ensure' }).catch(() => {});
 

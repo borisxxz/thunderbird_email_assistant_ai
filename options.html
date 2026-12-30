@@ -2,6 +2,7 @@
 <html>
 <head>
   <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Email Assistant</title>
   <link rel="stylesheet" type="text/css" href="styles/tokens.css">
   <link rel="stylesheet" type="text/css" href="styles/base.css">
@@ -25,7 +26,21 @@
     <nav class="ea-nav" role="tablist" aria-label="Settings sections" id="main-nav">
       <button class="ea-nav__item" role="tab" id="nav-providers" aria-controls="panel-providers" aria-selected="true" data-nav="providers" tabindex="0"></button>
       <button class="ea-nav__item" role="tab" id="nav-tags" aria-controls="panel-tags" aria-selected="false" data-nav="tags" tabindex="-1"></button>
+      <button class="ea-nav__item" role="tab" id="nav-auto" aria-controls="panel-auto" aria-selected="false" data-nav="auto" tabindex="-1"></button>
     </nav>
+
+    <section id="panel-auto" role="tabpanel" aria-labelledby="nav-auto" class="ea-panel-section" hidden>
+      <div class="ea-card">
+        <h2 class="ea-card__title" id="auto-title"></h2>
+        <p class="ea-card__desc" id="auto-desc"></p>
+        <p class="ea-destination" id="auto-destination"></p>
+        <fieldset id="auto-accounts" aria-labelledby="auto-title"></fieldset>
+        <div class="ea-auto-actions">
+          <button class="ea-btn ea-btn--primary" id="auto-save" disabled></button>
+          <button class="ea-btn ea-btn--secondary" id="auto-stop"></button>
+        </div>
+      </div>
+    </section>
 
     <!-- 提供商面板 -->
     <section id="panel-providers" role="tabpanel" aria-labelledby="nav-providers" class="ea-panel-section is-active">
@@ -47,7 +62,8 @@
             <h2 class="ea-card__title" id="tags-title"></h2>
             <p class="ea-card__desc" id="tags-desc"></p>
           </div>
-          <div style="display:flex; align-items:center; gap:8px;">
+          <div class="ea-tag-actions">
+            <button class="ea-btn ea-btn--secondary" id="btn-presets"></button>
             <span class="ea-tag-head__meta" id="tag-count"></span>
             <button class="ea-btn ea-btn--secondary" id="btn-import-tags"></button>
             <button class="ea-btn ea-btn--secondary" id="btn-export-tags"></button>

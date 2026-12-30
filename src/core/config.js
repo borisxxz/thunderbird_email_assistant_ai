@@ -1,7 +1,7 @@
 // Not a user-managed tag: applied when a message fails all retry attempts.
 export const FAILED_TAG = { key: "processing_failed", name: "处理失败 Processing Failed", color: "#B71C1C" };
 
-// Legacy tag from earlier versions; no longer applied, removed if present.
+// Legacy tag from earlier versions; no longer applied. Never delete user tags.
 export const RETIRED_TAG_KEYS = [
   "_ma_tagged",
   "_ma_is_scam",

@@ -1,8 +1,8 @@
 /* ============================================================
    AI 摘要窗（420×520）
    ============================================================ */
-html, body { width: 420px; height: 520px; overflow: hidden; }
-body { display: flex; flex-direction: column; }
+html, body { height: 100vh; margin: 0; overflow: auto; }
+body { display: flex; flex-direction: column; max-width: 760px; margin: auto; }
 
 .ea-sum__head {
   display: flex;
@@ -17,6 +17,7 @@ body { display: flex; flex-direction: column; }
 .ea-sum__head h1 { font-size: var(--text-body); font-weight: var(--weight-semibold); }
 
 .ea-sum__meta {
+  border-inline-start: 5px solid var(--accent);
   padding: var(--space-4) var(--space-5);
   background: var(--surface);
   border-bottom: 1px solid var(--border-1);
@@ -46,7 +47,7 @@ body { display: flex; flex-direction: column; }
 
 .ea-sum__body {
   flex: 1;
-  min-height: 0;
+  min-height: 150px;
   overflow-y: auto;
   padding: var(--space-5);
   display: flex;
@@ -58,6 +59,7 @@ body { display: flex; flex-direction: column; }
 .ea-sum__body[data-phase="success"] [data-view="success"],
 .ea-sum__body[data-phase="error"] [data-view="error"] { display: flex; flex-direction: column; gap: var(--space-4); }
 
+.ea-sum__text { background: var(--surface); padding: 16px; border-radius: 12px; }
 .ea-sum__text p { font-size: var(--text-body); line-height: var(--leading-loose); color: var(--text-1); }
 .ea-sum__text p + p { margin-top: var(--space-3); }
 
@@ -74,6 +76,7 @@ body { display: flex; flex-direction: column; }
 .ea-sum__error-actions { display: flex; justify-content: center; gap: var(--space-2); margin-top: var(--space-4); }
 
 .ea-sum__foot {
+  flex-wrap: wrap;
   display: flex;
   align-items: center;
   height: 52px;

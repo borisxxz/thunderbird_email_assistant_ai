@@ -46,11 +46,11 @@ async function analyze(settings, structuredData, customTags) {
       ...(gen.temperature !== undefined && { temperature: gen.temperature }),
       system: SYSTEM_PROMPT,
       messages: [{ role: "user", content: prompt }]
-    });
+    }, undefined, settings.incoming === true);
     return parseJsonResponse('Claude', contentText(result));
   } catch (error) {
     if (isAbortError(error)) throw error;
-    console.error(`Claude Error (URL: ${cfg.baseUrl}, model: ${cfg.model}):`, error);
+    console.error(`Claude Error`);
     throw error;
   }
 }
@@ -74,7 +74,7 @@ async function summarize(settings, prompt, systemPrompt = SYSTEM_PROMPT_SUMMARY)
     return contentText(result);
   } catch (error) {
     if (isAbortError(error)) throw error;
-    console.error(`Claude summarize error (URL: ${cfg.baseUrl}, model: ${cfg.model}):`, error);
+    console.error(`Claude summarize error`);
     throw error;
   }
 }

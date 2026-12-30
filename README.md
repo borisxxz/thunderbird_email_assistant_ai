@@ -9,11 +9,19 @@
 
 > Thunderbird 邮件 AI 助手：任意 LLM 提供商自动打标 · 批量处理（打标 / 移动归档）· 单封 AI 摘要 · 中英双语界面
 
+## 主分支预览 · 新邮件处理
+
+以 `mcjkrs/thunderbird-email-ai-assistant` 1.0.3（`f1c70e3`）为基准。新邮件打标默认关闭。升级后在「提供商」重新保存配置，按主机授权。OpenAI 的旧 Chat Completions 接口可使用 Custom。自动处理仅允许 HTTPS 或回环 HTTP，不跟随重定向。
+
+在「新邮件」确认已保存的目标地址与模型，勾选账号并保存。后续符合条件的来信会将邮件头、正文和附件名称交给该服务，可能产生费用。不会自动移动邮件。更改目标、模型或密钥后需重新启用。停用不能撤回已发送的请求。已降级的账号暂停处理，重置降级后可恢复。
+
+「自定义标签」可补齐经典规则，同名或同键的已有规则优先。Tagged 表示分类返回了可识别的布尔结果。SPF、DKIM 与诈骗提示属于模型判断，仅供参考，不能代替服务器验证。手动批量确认、归档、摘要与翻译继续保留。
+
 ## 致敬 Tribute
 
-本项目基于开源项目 [mcj-kr/thunderbird-email-ai-assistant](https://github.com/mcj-kr/thunderbird-email-ai-assistant) 重构而来，感谢原作者的开源分享。本仓库在保留其核心思路（LLM 邮件自动打标）的基础上进行了全面重写：多提供商自定义端点、批量确认流程、移动归档、AI 摘要、双语界面与全新设计系统。
+本项目基于开源项目 [mcjkrs/thunderbird-email-ai-assistant](https://github.com/mcjkrs/thunderbird-email-ai-assistant) 重构而来，感谢原作者的开源分享。本仓库在保留其核心思路（LLM 邮件自动打标）的基础上进行了全面重写：多提供商自定义端点、批量确认流程、移动归档、AI 摘要、双语界面与全新设计系统。
 
-> This project is a ground-up rewrite built on the ideas of [mcj-kr/thunderbird-email-ai-assistant](https://github.com/mcj-kr/thunderbird-email-ai-assistant). Full credit to the original author for the core concept — AI-powered mail tagging.
+> This project is a ground-up rewrite built on the ideas of [mcjkrs/thunderbird-email-ai-assistant](https://github.com/mcjkrs/thunderbird-email-ai-assistant). Full credit to the original author for the core concept — AI-powered mail tagging.
 
 ## 功能
 

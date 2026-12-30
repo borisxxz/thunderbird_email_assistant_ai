@@ -9,9 +9,17 @@ English | **[中文](./README.md)**
 
 > AI mail assistant for Thunderbird — tag, file and summarize your inbox with any LLM (Ollama, OpenAI, Gemini, Claude, Mistral, DeepSeek or your own gateway). Fully bilingual 中文/English.
 
+## Main branch preview — incoming mail
+
+Compared with `mcjkrs/thunderbird-email-ai-assistant` 1.0.3 (`f1c70e3`). Save your provider again after upgrading to grant host access. Custom retains Chat Completions support. Automatic processing requires HTTPS or loopback HTTP. Redirects are blocked.
+
+Incoming tagging defaults to off. Verify the saved endpoint and model, select accounts and save. Eligible new messages send headers, text and attachment names to that service and may incur charges. Messages are never moved automatically. Re-enable after changing the destination, key or model. Stopping cannot recall requests already sent. Accounts marked as unable to sync tags are skipped until reset.
+
+Add classic rules in Custom tags. Existing names and keys take precedence. Tagged indicates a recognized boolean result. SPF, DKIM and scam warnings are model suggestions only. Check the server's authentication results independently. Manual review, filing, summaries and translation remain available.
+
 ## Tribute
 
-This project is a ground-up rewrite built on the ideas of [mcj-kr/thunderbird-email-ai-assistant](https://github.com/mcj-kr/thunderbird-email-ai-assistant). Full credit to the original author for the core concept — AI-powered mail tagging.
+This project is a ground-up rewrite built on the ideas of [mcjkrs/thunderbird-email-ai-assistant](https://github.com/mcjkrs/thunderbird-email-ai-assistant). Full credit to the original author for the core concept — AI-powered mail tagging.
 
 ## Features
 

@@ -379,6 +379,7 @@ let batchAction = 'tag';
 function renderActionSeg() {
   for (const btn of document.querySelectorAll('#action-seg button')) {
     const active = btn.dataset.action === batchAction;
+    btn.tabIndex = active ? 0 : -1;
     btn.classList.toggle('is-active', active);
     btn.setAttribute('aria-checked', String(active));
   }
@@ -393,6 +394,15 @@ document.addEventListener('DOMContentLoaded', async () => {
   renderActionSeg();
   for (const btn of document.querySelectorAll('#action-seg button')) {
     btn.setAttribute('role', 'radio');
+    btn.addEventListener('keydown', event => {
+      const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[event.key];
+      if (!step) return;
+      event.preventDefault();
+      const buttons = [...document.querySelectorAll('#action-seg button')];
+      const next = buttons[(buttons.indexOf(btn) + step + buttons.length) % buttons.length];
+      next.click();
+      next.focus();
+    });
     btn.addEventListener('click', async () => {
       batchAction = btn.dataset.action;
       renderActionSeg();
