@@ -13,7 +13,7 @@ English | **[中文](./README.md)**
 
 Compared with `mcjkrs/thunderbird-email-ai-assistant` 1.0.3 (`f1c70e3`). Save your provider again after upgrading to grant host access. Custom retains Chat Completions support. Automatic processing requires HTTPS or loopback HTTP. Redirects are blocked.
 
-Incoming tagging defaults to off. Verify the saved endpoint and model, select accounts and save. Eligible new messages send headers, text and attachment names to that service and may incur charges. Messages are never moved automatically. Re-enable after changing the destination, key or model. Stopping cannot recall requests already sent. Accounts marked as unable to sync tags are skipped until reset.
+Incoming tagging defaults to off. Verify the saved endpoint and model, select accounts and save. Eligible new messages send headers, text and attachment names to that service and may incur charges. Messages are never moved automatically. Re-enable after changing the destination, key or model. Stopping cannot recall requests already sent. After a key change, existing jobs stop at the next permission check and discard pending results even if the same model is immediately re-enabled. Accounts marked as unable to sync tags are skipped until reset.
 
 Add classic rules in Custom tags. Existing names and keys take precedence. Tagged indicates a recognized boolean result. SPF, DKIM and scam warnings are model suggestions only. Check the server's authentication results independently. Manual review, filing, summaries and translation remain available.
 

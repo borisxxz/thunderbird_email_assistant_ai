@@ -72,7 +72,7 @@ test('no mail tab in the source window never reads another window’s selection'
   assert.equal(response.selectionEmpty, true);
 });
 
-test('the source window can still supply a complete paginated selection', async t => {
+test('a paginated selection with overlapping IDs is analyzed once per message', async t => {
   const { dispatch, queries, reads, messages } = await setup(t);
   messenger.mailTabs.getSelectedMessages = async id => {
     assert.equal(id, 20);
@@ -80,12 +80,22 @@ test('the source window can still supply a complete paginated selection', async 
   };
   messages.continueList = async id => {
     assert.equal(id, 'page2');
-    return { messages: [{ id: 10 }] };
+    return { messages: [{ id: 9 }, { id: 10 }] };
   };
   await dispatch({ type: 'ea.batch.start', windowId: 2 });
   await tick();
   assert.deepEqual(queries, [{ windowId: 2 }]);
   assert.deepEqual(reads, [9, 10]);
+});
+
+test('a stalled selection fails before analyzing any partial batch', async t => {
+  const { dispatch, messages, reads } = await setup(t);
+  messenger.mailTabs.getSelectedMessages = async () => ({ id: 'cursor', messages: [{ id: 9 }] });
+  let pages = 0;
+  messages.continueList = async () => ({ id: ++pages < 4 ? 'cursor' : null, messages: [] });
+  await assert.rejects(dispatch({ type: 'ea.batch.start', windowId: 2 }), /pagination stalled/);
+  assert.equal(pages, 2);
+  assert.deepEqual(reads, []);
 });
 
 test('another panel changing the saved action cannot turn a tag-only batch into a move', async t => {

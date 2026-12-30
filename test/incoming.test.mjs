@@ -27,7 +27,7 @@ function fixture(t) {
   const analyze = t.mock.method(PROVIDER_ENGINES.custom, 'analyze', async () => ({ work: true }));
   const handler = incomingHandler(Promise.resolve(), id => id === 3);
   const run = id => handler(folder, { id, messages: [{ id: 1 }, { id: 3 }] });
-  return { run, api, state, message, analyze, writes };
+  return { run, handler, folder, api, state, message, analyze, writes };
 }
 
 test('classic rules are additive and only original prompts imply linked labels', () => {
@@ -77,4 +77,46 @@ test('incoming calls are isolated from batch cancellation and reject redirects a
   assert.equal(opts.signal.aborted, false); assert.equal(opts.redirect, 'error'); assert.equal(opts.credentials, 'omit');
   api.permissions.contains = async () => false;
   await assert.rejects(request, /Host access/); assert.equal(fetch.mock.callCount(), 1);
+});
+
+test('rotating credentials and re-enabling the same destination invalidates old work', async t => {
+  const { run, state, writes, analyze } = fixture(t);
+  state.customApiKey = 'fixture-a';
+  analyze.mock.mockImplementation(async () => {
+    state.customApiKey = 'fixture-b';
+    return { work: true };
+  });
+  await run('next');
+  assert.equal(analyze.mock.callCount(), 1);
+  assert.deepEqual(writes, []);
+  await run();
+  assert.deepEqual(writes.map(([id]) => id), [1]);
+});
+
+test('incoming events tolerate a duplicate page but stop a stalled cursor', async t => {
+  const { run, api, writes } = fixture(t);
+  let pages = 0;
+  api.messages.continueList = async () => {
+    if (++pages > 5) throw new Error('too many pages');
+    return { id: 'same', messages: [{ id: pages === 1 ? 1 : 2 }] };
+  };
+  await run('same');
+  assert.deepEqual(writes.map(([id]) => id), [1, 2]);
+  assert.equal(pages, 4);
+});
+
+test('a page entirely in flight elsewhere does not hide new mail on later pages', async t => {
+  const { handler, folder, api, writes, analyze } = fixture(t);
+  const pages = [
+    { id: 'cursor', messages: [] },
+    { messages: [{ id: 1 }, { id: 2 }] }
+  ];
+  api.messages.continueList = async () => pages.shift();
+  analyze.mock.mockImplementationOnce(async () => {
+    await handler(folder, { id: 'cursor', messages: [{ id: 1 }] });
+    return { work: true };
+  });
+  await handler(folder, { messages: [{ id: 1 }] });
+  assert.deepEqual(writes.map(([id]) => id), [2, 1]);
+  assert.equal(analyze.mock.callCount(), 2);
 });

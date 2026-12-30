@@ -1,4 +1,4 @@
-import { DEFAULTS } from './config.js';
+import { DEFAULTS, providerSettings } from './config.js';
 import { allowsAuto, accessFor } from './automation.js';
 import { findEmailParts } from './analysis.js';
 import { tagsFromAnalysis } from './processor.js';
@@ -9,7 +9,8 @@ const read = () => messenger.storage.local.get({ ...DEFAULTS, autoTag: null, tag
 // Never follow an in-flight change to another destination, account or rule set.
 async function stillAllowed(initial, accountId) {
   const current = await read();
-  return allowsAuto(current, accountId) &&
+  const { apiKey } = providerSettings(initial.provider);
+  return allowsAuto(current, accountId) && current[apiKey] === initial[apiKey] &&
     JSON.stringify(current.autoTag) === JSON.stringify(initial.autoTag) &&
     JSON.stringify(current.tagKeys) === JSON.stringify(initial.tagKeys) &&
     JSON.stringify(current.customTags) === JSON.stringify(initial.customTags) &&
@@ -49,11 +50,13 @@ export function incomingHandler(ready, busy) {
       const initial = await read();
       if (!allowsAuto(initial, accountId) || !initial.customTags.length) return;
       const seen = new Set();
-      while (page?.messages?.length) {
+      let stalled = false;
+      while (Array.isArray(page?.messages)) {
         const before = seen.size;
         for (const message of page.messages) {
-          if (!Number.isInteger(message.id) || seen.has(message.id) || active.has(message.id)) continue;
+          if (!Number.isInteger(message.id) || seen.has(message.id)) continue;
           seen.add(message.id);
+          if (active.has(message.id)) continue;
           active.add(message.id);
           try {
             if (!await stillAllowed(initial, accountId)) return;
@@ -61,7 +64,10 @@ export function incomingHandler(ready, busy) {
           } catch { console.warn('Email Assistant: incoming message skipped.'); }
           finally { active.delete(message.id); }
         }
-        if (!page.id || before === seen.size) break;
+        // The same cursor can yield overlapping pages. Allow one page with
+        // no new IDs, but never spin indefinitely on a stuck list.
+        if (!page.id || (stalled && before === seen.size)) break;
+        stalled = before === seen.size;
         page = await messenger.messages.continueList(page.id);
       }
     } catch { console.warn('Email Assistant: incoming mail unavailable.'); }

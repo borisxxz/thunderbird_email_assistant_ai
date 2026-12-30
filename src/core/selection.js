@@ -7,11 +7,19 @@ export async function scanSelection(windowId) {
   if (!tab) return [];
   let list = await messenger.mailTabs.getSelectedMessages(tab.id);
   const messages = [];
+  const seen = new Set();
+  let stalled = false;
   while (list) {
+    const before = seen.size;
     for (const m of list.messages || []) {
+      if (seen.has(m.id)) continue;
+      seen.add(m.id);
       messages.push({ id: m.id, subject: m.subject || '', author: m.author || '' });
     }
     if (!list.id) break;
+    // Never present a partial selection as complete.
+    if (stalled && before === seen.size) throw new Error('Mail selection pagination stalled');
+    stalled = before === seen.size;
     list = await messenger.messages.continueList(list.id);
   }
   return messages;
