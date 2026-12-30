@@ -20,6 +20,9 @@ async function stillAllowed(initial, accountId) {
 async function tagOne(message, accountId, initial, busy) {
   const belongs = item => item?.folder?.accountId === accountId && !item.external && !item.junk;
   if (busy(message.id) || !belongs(await messenger.messages.get(message.id))) return;
+  // A message lookup can outlive consent. Recheck immediately before reading
+  // the body and again after the final lookup, before applying any tags.
+  if (!await stillAllowed(initial, accountId) || busy(message.id)) return;
   const full = await messenger.messages.getFull(message.id);
   const { body, attachments } = findEmailParts(full.parts || []);
   if (!belongs(await messenger.messages.get(message.id)) ||
@@ -36,9 +39,10 @@ async function tagOne(message, accountId, initial, busy) {
     .map(tag => initial.tagKeys[tag.key]);
   if (!add.length || !await stillAllowed(initial, accountId)) return;
   const fresh = await messenger.messages.get(message.id);
-  if (!belongs(fresh) || busy(message.id) || !Array.isArray(fresh.tags)) return;
+  if (!belongs(fresh) || !Array.isArray(fresh.tags)) return;
   const tags = [...new Set([...fresh.tags, ...add])];
-  if (tags.length > fresh.tags.length) await messenger.messages.update(message.id, { tags });
+  if (tags.length <= fresh.tags.length || !await stillAllowed(initial, accountId) || busy(message.id)) return;
+  await messenger.messages.update(message.id, { tags });
 }
 
 export function incomingHandler(ready, busy) {
@@ -67,6 +71,8 @@ export function incomingHandler(ready, busy) {
         // The same cursor can yield overlapping pages. Allow one page with
         // no new IDs, but never spin indefinitely on a stuck list.
         if (!page.id || (stalled && before === seen.size)) break;
+        // Empty and fully overlapping pages can skip every per-message check.
+        if (!await stillAllowed(initial, accountId)) return;
         stalled = before === seen.size;
         page = await messenger.messages.continueList(page.id);
       }

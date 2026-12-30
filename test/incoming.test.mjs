@@ -14,7 +14,7 @@ function fixture(t) {
   const writes = [], folder = { accountId: 'a' };
   const message = { folder, tags: ['manual'] };
   const api = globalThis.messenger = {
-    permissions: { contains: async () => true },
+    permissions: { contains: async () => true, request: t.mock.fn() },
     storage: { local: { get: async defaults => structuredClone({ ...defaults, ...state }) } },
     messages: {
       get: async () => message, getFull: async () => ({ headers: {}, parts: [] }),
@@ -23,7 +23,10 @@ function fixture(t) {
       update: async (id, changes) => writes.push([id, changes])
     }
   };
-  t.after(() => { delete globalThis.messenger; });
+  t.after(() => {
+    delete globalThis.messenger;
+    assert.equal(api.permissions.request.mock.callCount(), 0, 'incoming mail must never prompt for access');
+  });
   const analyze = t.mock.method(PROVIDER_ENGINES.custom, 'analyze', async () => ({ work: true }));
   const handler = incomingHandler(Promise.resolve(), id => id === 3);
   const run = id => handler(folder, { id, messages: [{ id: 1 }, { id: 3 }] });
@@ -49,6 +52,85 @@ test('only authorized incoming mail is read and tagged once, preserving manual t
   assert.equal(analyze.mock.callCount(), 2);
   assert.deepEqual(writes, [1, 2].map(id => [id, { tags: ['manual', 'work_ai'] }]));
 });
+test('missing opt-in or a denied host stops before reading messages or paging', async t => {
+  const { run, state, api, analyze, writes } = fixture(t);
+  const get = t.mock.method(api.messages, 'get');
+  const full = t.mock.method(api.messages, 'getFull');
+  const next = t.mock.method(api.messages, 'continueList');
+  const contains = t.mock.method(api.permissions, 'contains', async () => false);
+  const consent = state.autoTag;
+  delete state.autoTag;
+  await run('next');
+  assert.equal(contains.mock.callCount(), 0);
+  state.autoTag = consent;
+  await run('next');
+  assert.deepEqual(contains.mock.calls.map(call => call.arguments),
+    [[{ origins: ['https://example.invalid/*'] }]]);
+  for (const method of [get, full, next, analyze]) assert.equal(method.mock.callCount(), 0);
+  assert.deepEqual(writes, []);
+});
+test('incoming tags ignore manual move modes and tag destinations', async t => {
+  const { run, state, api, writes } = fixture(t);
+  api.messages.move = t.mock.fn();
+  api.folders = { create: t.mock.fn() };
+  for (const [mode, folder] of [['move', 'auto'], ['tag_move', 'archive']]) {
+    state.batchAction = mode;
+    state.customTags[0].folder = folder;
+    await run();
+  }
+  assert.deepEqual(writes, Array.from({ length: 2 }, () => [1, { tags: ['manual', 'work_ai'] }]));
+  assert.equal(api.messages.move.mock.callCount(), 0);
+  assert.equal(api.folders.create.mock.callCount(), 0);
+});
+test('revoking the host during the first message lookup blocks the body read', async t => {
+  const { run, api, message, analyze, writes } = fixture(t);
+  const full = t.mock.method(api.messages, 'getFull');
+  api.messages.get = async () => {
+    api.permissions.contains = async () => false;
+    return message;
+  };
+  await run();
+  assert.equal(full.mock.callCount(), 0);
+  assert.equal(analyze.mock.callCount(), 0);
+  assert.deepEqual(writes, []);
+});
+test('a cursor without messages cannot bypass host consent', async t => {
+  const { handler, folder, api, analyze } = fixture(t);
+  api.permissions.contains = async () => false;
+  const next = t.mock.method(api.messages, 'continueList');
+  await handler(folder, { id: 'next', messages: [] });
+  assert.equal(next.mock.callCount(), 0);
+  assert.equal(analyze.mock.callCount(), 0);
+});
+for (const [change, mutate] of [
+  ['revoking host access', (_, api) => { api.permissions.contains = async () => false; }],
+  ['disabling automation', state => { state.autoTag = null; }],
+  ['switching accounts', state => { state.autoTag.accounts = ['b']; }],
+  ['changing ports on the authorized host', state => {
+    state.customBaseUrl = 'https://example.invalid:8443/v1';
+    state.autoTag = { ...autoDestination(state), accounts: ['a'] };
+  }],
+  ['switching providers', state => {
+    Object.assign(state, { provider: 'ollama', ollamaBaseUrl: state.customBaseUrl, ollamaModel: 'demo' });
+    state.autoTag = { ...autoDestination(state), accounts: ['a'] };
+  }]
+]) {
+  test(`${change} drops pending results and stops queued messages`, async t => {
+    const { handler, folder, api, state, message, analyze, writes } = fixture(t);
+    const full = t.mock.method(api.messages, 'getFull');
+    const next = t.mock.method(api.messages, 'continueList');
+    analyze.mock.mockImplementation(async () => {
+      // Change consent while awaiting the last metadata read before the write.
+      api.messages.get = async () => { mutate(state, api); return message; };
+      return { work: true };
+    });
+    await handler(folder, { id: 'next', messages: [{ id: 1 }, { id: 2 }] });
+    assert.equal(analyze.mock.callCount(), 1);
+    assert.equal(full.mock.callCount(), 1);
+    assert.equal(next.mock.callCount(), 0);
+    assert.deepEqual(writes, []);
+  });
+}
 test('no model requests when consent, host, account, message or destination fails validation', async t => {
   const { run, api, state, message, analyze } = fixture(t);
   const initial = structuredClone(state);
