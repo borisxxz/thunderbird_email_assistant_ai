@@ -1,5 +1,7 @@
 """Run the release mirror on two disposable file remotes. Requires Bash and Git."""
 import json
+import os
+import sys
 from pathlib import Path
 import runpy
 import shutil
@@ -38,9 +40,25 @@ def test(tmp):
                GIT_COMMITTER_NAME="Fixture", GIT_COMMITTER_EMAIL="test@localhost",
                PYTHONPATH=str(tmp), PYTHONDONTWRITEBYTECODE="1")
 
+    # The WindowsApps bash launcher expects Linux paths and starts WSL.
+    # Use Git for Windows with the current interpreter and the same offline
+    # audit hook as CI. Keep the child environment isolated from credentials.
+    shell = 'bash'
+    if os.name == 'nt':
+        root = Path(shutil.which('git')).resolve().parents[1]
+        shell = root / 'bin' / 'bash.exe'
+        if not shell.exists():
+            raise RuntimeError('Run this test with Git for Windows on PATH')
+        init = tmp / 'bash-init'
+        init.write_bytes(b'python3() { "$TEST_PYTHON" "$@"; }\n')
+        env.update(SystemRoot=os.environ['SystemRoot'], PATH=os.pathsep.join(
+            str(root / d) for d in ('bin', 'usr/bin', 'cmd')),
+            BASH_ENV=init.as_posix(), TEST_PYTHON=Path(sys.executable).as_posix(),
+            TEMP=str(tmp), TMP=str(tmp), PYTHONUTF8='1')
+
     def git(repo, *args, data=None):
-        return subprocess.check_output(["git", *args], cwd=repo, env=env, input=data,
-                                       text=True, timeout=15).strip()
+        return subprocess.check_output(["git", *args], cwd=repo, env=env, input=data.encode() if data is not None else None,
+                                       timeout=60).decode().strip()
 
     origin, cnb, seed = (tmp / x for x in ("origin", "cnb", "seed"))
     for path in (origin, cnb):
@@ -48,7 +66,7 @@ def test(tmp):
     git(tmp, "init", "-q", "--initial-branch=main", seed)
     (seed / "test").mkdir()
     for name in ("mirror-tag.sh", "release-check.py"):
-        shutil.copyfile(SOURCE / name, seed / "test" / name)
+        (seed / "test" / name).write_bytes((SOURCE / name).read_bytes().replace(b'\r\n', b'\n'))
     shutil.copyfile(SOURCE.parent / "manifest.json", seed / "manifest.json")
     tool = runpy.run_path(str(seed / "test/release-check.py"))
     tag = tool["TAG"]
@@ -104,8 +122,8 @@ def test(tmp):
                               "--batch-check=%(objecttype) %(objectname)")
                 return {line for line in objects.splitlines() if line.startswith("commit ")}
             known = commits()
-            result = subprocess.run(["bash", "test/mirror-tag.sh", tag, reference],
-                                    cwd=folder, env=env, capture_output=True, text=True, timeout=30)
+            result = subprocess.run([shell, "test/mirror-tag.sh", tag, reference],
+                                    cwd=folder, env=env, capture_output=True, text=True, timeout=240 if os.name == "nt" else 30)
             assert (result.returncode == 0) == success, (label, result.stdout, result.stderr)
             if label != "interrupt":
                 assert commits() == known, label
@@ -117,8 +135,8 @@ def test(tmp):
 
     # Reject the final push only. GitHub now has a verified feed, CNB has the tag.
     hook = cnb / "hooks/pre-receive"
-    hook.write_text(f'#!/bin/sh\nread old new ref\nif [ "$ref" = "{MAIN}" ] && '
-                    f'[ "$old" = "{tip}" ]; then touch interrupted; exit 1; fi\n')
+    hook.write_bytes((f'#!/bin/sh\nread old new ref\nif [ "$ref" = "{MAIN}" ] && '
+                    f'[ "$old" = "{tip}" ]; then touch interrupted; exit 1; fi\n').encode())
     hook.chmod(0o755)
     attempt("interrupt", writes=True, verify=True)
     assert (cnb / "interrupted").exists()

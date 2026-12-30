@@ -26,7 +26,7 @@
     </div>
   </div>
 
-  <main class="ea-sum__body" id="sum-body" data-phase="loading">
+  <main class="ea-sum__body" id="sum-body" data-phase="loading" tabindex="0" aria-labelledby="sum-title" aria-busy="true">
 
     <section data-view="loading">
       <div class="ea-skeleton">
@@ -42,12 +42,13 @@
       <div class="ea-sum__text" id="sum-text"></div>
       <div id="sum-tags-block" hidden>
         <div class="ea-sum__tags-title" id="sum-tags-title"></div>
-        <div class="ea-sum__chips" id="sum-chips" role="list"></div>
+        <p id="sum-tag-error" role="alert" hidden></p>
+        <div class="ea-sum__chips" id="sum-chips" role="group" aria-labelledby="sum-tags-title"></div>
       </div>
       <div id="sum-translate-block" hidden>
         <button class="ea-sum__translate-btn" id="sum-translate" type="button"></button>
         <div class="ea-sum__translation" id="sum-translation" hidden>
-          <p id="sum-translation-text"></p>
+          <p id="sum-translation-text" aria-live="polite"></p>
         </div>
       </div>
     </section>
@@ -74,7 +75,7 @@
         <rect x="5" y="5" width="9" height="9" rx="1.5"/>
         <path d="M11 5V3.5A1.5 1.5 0 0 0 9.5 2H3.5A1.5 1.5 0 0 0 2 3.5v6A1.5 1.5 0 0 0 3.5 11H5"/>
       </svg>
-      <span id="sum-copy-label"></span>
+      <span id="sum-copy-label" aria-live="polite"></span>
     </button>
   </footer>
 

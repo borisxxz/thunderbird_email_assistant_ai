@@ -1,5 +1,6 @@
 import { DEFAULTS, SYSTEM_PROMPT_TRANSLATE, providerSettings } from '../core/config.js';
 import { findEmailParts } from '../core/analysis.js';
+import { tagsFromAnalysis } from '../core/processor.js';
 import { buildSummaryPrompt } from '../core/summary.js';
 import { PROVIDER_ENGINES } from '../providers/index.js';
 import { getLanguage, t } from '../core/i18n.js';
@@ -32,6 +33,7 @@ function applyTexts() {
 
 function setPhase(phase) {
   $('sum-body').dataset.phase = phase;
+  $('sum-body').setAttribute('aria-busy', String(phase === 'loading'));
   $('sum-copy').disabled = phase !== 'success';
 }
 
@@ -44,10 +46,11 @@ function parseFromHeader(value) {
 
 function renderChips() {
   if (!analysis) return;
+  const matches = tagsFromAnalysis(analysis, customTags);
   const suggestions = [];
 
   for (const tag of customTags) {
-    if (analysis[tag.key] === true) suggestions.push({ key: tag.key, name: tag.name, color: tag.color });
+    if (matches.has(tag.key)) suggestions.push({ key: tag.key, name: tag.name, color: tag.color });
   }
   if (!suggestions.length) return;
 
@@ -55,11 +58,14 @@ function renderChips() {
   const wrap = $('sum-chips');
   wrap.innerHTML = '';
 
+  // Thunderbird replaces the complete tag array. Serialize read/modify/write
+  // cycles so two quick selections cannot undo each other.
+  let writes = Promise.resolve();
   for (const tag of suggestions) {
     const chip = document.createElement('button');
     chip.className = 'ea-chip';
     chip.type = 'button';
-    chip.setAttribute('role', 'listitem');
+    chip.setAttribute('aria-pressed', 'false');
     chip.dataset.key = tag.key;
 
     const dot = document.createElement('span');
@@ -68,40 +74,50 @@ function renderChips() {
     chip.appendChild(dot);
     chip.appendChild(document.createTextNode(tag.name));
 
-    chip.addEventListener('click', async () => {
-      if (chip.classList.contains('is-applied')) return;
-      chip.classList.add('is-applied');
-      const check = icons.check();
-      check.classList.add('ea-chip__check');
-      chip.appendChild(check);
-      const rollback = (why) => {
-        console.error('Email Assistant: failed to apply tag:', why);
-        chip.classList.remove('is-applied');
-        chip.querySelectorAll('.ea-chip__check').forEach(n => n.remove());
-      };
+    async function applyTag() {
+      const error = $('sum-tag-error');
+      error.hidden = true;
       try {
-        let { tagKeys: keyMap } = await messenger.storage.local.get({ tagKeys: {} });
-        let realKey = keyMap[tag.key];
+        // A key can be reused after a manual rename. Resolve again before
+        // applying it and never fall back to an unverified raw key.
+        const resolveTag = async () => {
+          const { tagKeys, customTags: rules } = await messenger.storage.local.get({
+            tagKeys: {}, customTags: DEFAULTS.customTags
+          });
+          const realKey = tagKeys[tag.key];
+          if (!realKey || !rules.some(rule => rule.key === tag.key && rule.name === tag.name)) return null;
+          const defs = await messenger.messages.tags.list();
+          return defs.some(item => item.key === realKey && item.tag === tag.name) ? realKey : null;
+        };
+        let realKey = await resolveTag();
         if (!realKey) {
-          // Mapping may be stale (upgrade or manual tag changes) — rebuild it.
           await messenger.runtime.sendMessage({ type: 'ea.tags.ensure' });
-          ({ tagKeys: keyMap } = await messenger.storage.local.get({ tagKeys: {} }));
-          realKey = keyMap[tag.key] || tag.key;
+          realKey = await resolveTag();
         }
-        const allDefs = await messenger.messages.tags.list();
-        if (!allDefs.some(x => x.key === realKey)) {
-          await messenger.messages.tags.create(realKey, tag.name, tag.color || '#4f46e5');
-        }
+        if (!realKey) throw new Error('Unavailable tag');
         const details = await messenger.messages.get(Number(messageId));
-        const tags = new Set(details.tags || []);
-        tags.add(realKey);
-        await messenger.messages.update(Number(messageId), { tags: Array.from(tags) });
-        // Verify: Thunderbird silently drops unknown tag keys on update.
-        const after = await messenger.messages.get(Number(messageId));
-        if (!(after.tags || []).includes(realKey)) throw new Error(`tag "${realKey}" was not applied`);
-      } catch (err) {
-        rollback(err);
+        if (!Array.isArray(details.tags)) throw new Error('Unavailable message tags');
+        if (!details.tags.includes(realKey)) {
+          await messenger.messages.update(Number(messageId), { tags: [...details.tags, realKey] });
+          const after = await messenger.messages.get(Number(messageId));
+          if (!after.tags?.includes(realKey)) throw new Error('Unconfirmed tag');
+        }
+        chip.classList.add('is-applied');
+        chip.setAttribute('aria-pressed', 'true');
+        const check = icons.check();
+        check.classList.add('ea-chip__check');
+        chip.appendChild(check);
+      } catch {
+        chip.removeAttribute('aria-disabled');
+        error.textContent = t('summaryTagFailed');
+        error.hidden = false;
       }
+    }
+    chip.addEventListener('click', () => {
+      if (chip.getAttribute('aria-disabled') === 'true') return;
+      chip.setAttribute('aria-disabled', 'true');
+      writes = writes.then(applyTag);
+      return writes;
     });
     wrap.appendChild(chip);
   }
@@ -117,7 +133,7 @@ function renderSuccess() {
     wrap.appendChild(p);
   }
   renderChips();
-  $('sum-translate-block').hidden = false;
+  $('sum-translate-block').hidden = !emailBody.trim();
   setPhase('success');
 }
 
@@ -195,11 +211,11 @@ async function runSummary(preloadedFull = null) {
     const prompt = buildSummaryPrompt(full.headers, body, attachments, langName);
 
     const summary = await withTimeout(engine.summarize(settings, prompt), 60000);
+    if (typeof summary !== 'string' || !summary.trim()) throw new Error(t('summaryErrorHint'));
     const analysisResult = await withTimeout(
       engine.analyze(settings, structured, settings.customTags).catch(() => null), 15000
     ).catch(() => null);
 
-    if (!summary) throw new Error(t('summaryErrorHint'));
     summaryText = summary;
     analysis = analysisResult;
     renderSuccess();

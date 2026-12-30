@@ -88,7 +88,7 @@ def promote(reference):
     if current != obj:
         previous = current['addons'][GECKO['id']]['updates'][0]['version']
         check(tuple(map(int, previous.split('.'))) < tuple(map(int, VERSION.split('.'))), 'refuse downgrade')
-        dest.write_text(json.dumps(obj, indent=2) + '\n', encoding='utf8')
+        dest.write_bytes((json.dumps(obj, indent=2) + '\n').encode('utf8'))
     print('Verified', asset('cnb'), hashlib.sha256(data).hexdigest())
 
 

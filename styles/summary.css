@@ -54,18 +54,28 @@ body { display: flex; flex-direction: column; max-width: 760px; margin: auto; }
   flex-direction: column;
   gap: var(--space-4);
 }
-.ea-sum__body [data-view] { display: none; }
+.ea-sum__body:focus-visible { outline-offset: -3px; }
+.ea-sum__body [data-view] { display: none; flex-shrink: 0; }
 .ea-sum__body[data-phase="loading"] [data-view="loading"],
 .ea-sum__body[data-phase="success"] [data-view="success"],
 .ea-sum__body[data-phase="error"] [data-view="error"] { display: flex; flex-direction: column; gap: var(--space-4); }
 
 .ea-sum__text { background: var(--surface); padding: 16px; border-radius: 12px; }
-.ea-sum__text p { font-size: var(--text-body); line-height: var(--leading-loose); color: var(--text-1); }
+.ea-sum__text p { white-space: pre-wrap; font-size: var(--text-body); line-height: var(--leading-loose); color: var(--text-1); }
 .ea-sum__text p + p { margin-top: var(--space-3); }
 
 .ea-sum__tags-title { font-size: var(--text-sm); font-weight: var(--weight-medium); color: var(--text-3); margin-top: var(--space-2); }
 .ea-sum__chips { display: flex; flex-wrap: wrap; gap: var(--space-2); }
-.ea-sum__chips .ea-chip__check { width: 12px; height: 12px; }
+.ea-sum__chips .ea-chip {
+  min-height: 36px;
+  height: auto;
+  max-width: 100%;
+  padding: 6px 12px;
+  border-radius: 12px;
+  overflow-wrap: anywhere;
+}
+.ea-sum__chips .ea-chip__check { width: 14px; height: 14px; flex-shrink: 0; }
+#sum-tag-error { color: var(--danger); }
 
 .ea-sum__loading-hint { font-size: var(--text-sm); color: var(--text-3); }
 
@@ -79,7 +89,7 @@ body { display: flex; flex-direction: column; max-width: 760px; margin: auto; }
   flex-wrap: wrap;
   display: flex;
   align-items: center;
-  height: 52px;
+  min-height: 52px;
   padding: 0 var(--space-5);
   background: var(--surface);
   border-top: 1px solid var(--border-1);
@@ -100,7 +110,8 @@ body { display: flex; flex-direction: column; max-width: 760px; margin: auto; }
   color: var(--accent);
   font-size: var(--text-sm);
   cursor: pointer;
-  padding: 4px 8px;
+  min-height: 36px;
+  padding: 6px 10px;
   border-radius: var(--radius-sm);
   align-self: flex-start;
 }
