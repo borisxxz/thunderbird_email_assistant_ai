@@ -264,8 +264,8 @@ test('diagnostics keep mappings and skip counts without copying account data or 
   await node('btn-diagnose').click();
   assert.match(copies[0], /built-in=skipReasonGmail  learned=true  failures=3/);
   assert.match(copies[0], /IMAP tags checked locally=2/);
-  assert.match(copies[0], /moved messages with tags unchecked=1/);
-  assert.match(copies[0], /unconfirmed cross-account moves included in fail=1/);
+  assert.match(copies[0], /moved messages with destination unchecked=1/);
+  assert.match(copies[0], /unconfirmed moves included in fail=1/);
   assert.doesNotMatch(copies[0], /987654/);
   assert.match(copies[0], /work -> real/);
   assert.match(copies[0], /missing -> absent \(MISSING\)/);

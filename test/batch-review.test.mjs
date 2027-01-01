@@ -51,7 +51,7 @@ async function setup(t, batchAction = 'tag', permissions) {
     },
     notifications: { create() {} },
     storage: { local: { get: async defaults => ({ ...defaults, ...settings }), set: async () => {} } },
-    accounts: { list: async () => [] },
+    accounts: { list: async () => [{ id: 'account', type: 'none' }] },
     folders: {
       get: async () => ({ accountId: 'account', path: '/Classified' }),
       getFolderCapabilities: async () => ({ canDeleteMessages: true })
@@ -457,7 +457,8 @@ for (const mode of ['move', 'tag_move']) {
       assert.equal(state.failDetails[0].n, 1);
       assert.match(state.failDetails[0].reason, result === 'accepted' ? /original/i : /copy/i);
       assert.doesNotMatch(state.failDetails[0].reason, /private|classified|@/);
-      assert.match(notices.at(-1), /1.*cross-account.*both folders/i);
+      if (result === 'accepted') assert.match(state.failDetails[0].reason, /cross-account/);
+      assert.match(notices.at(-1), /1 move.*review.*both folders.*number of copies/i);
       assert.doesNotMatch(notices.at(-1), /1 moved|1 failed|private|@|#1|\{rows\}/i);
     });
   }
@@ -562,7 +563,7 @@ test('cancelling a submitted transfer separates the pending row from untouched r
   assert.deepEqual([state.ok, state.fail, state.unconfirmedMoves, state.moved], [0, 2, 1, 0]);
   assert.deepEqual(state.unconfirmedRows, [1]);
   assert.deepEqual(state.failDetails.map(row => row.n), [1, 2]);
-  assert.match(notices.at(-1), /Cancelled.*1 failed.*1 cross-account/);
+  assert.match(notices.at(-1), /Cancelled.*1 failed.*1 move.*review/);
   assert.equal((await dispatch(request)).reviewConflict, true);
   assert.deepEqual(move.mock.calls.map(c => c.arguments[0]), [[21]]);
   assert.deepEqual(writes, []);
@@ -592,7 +593,7 @@ test('mixed moves keep the review numbers past the failure detail limit, includi
   assert.equal(state.failDetails.length, 8);
   assert.deepEqual(state.unconfirmedRows, [10, 12]);
   assert.deepEqual((await dispatch({ type: 'ea.batch.status' })).unconfirmedRows, [10, 12]);
-  assert.match(notices.at(-1), /1 processed, 1 moved, 9 failed.*2 cross-account/);
+  assert.match(notices.at(-1), /1 processed, 1 moved, 9 failed.*2 move.*review/);
   assert.doesNotMatch(notices.at(-1), /#10|private|@/);
 });
 
@@ -606,6 +607,165 @@ test('a paused origin can still move once across accounts, without adding a labe
   assert.equal(settings.noTagFailures, undefined);
 });
 
+for (const mode of ['move', 'tag_move']) {
+  for (const outcome of ['lost reply', 'duplicate copies', 'cancelled']) {
+    test(`same-account IMAP ${mode} needs review after ${outcome}, even with retries enabled`, async t => {
+      const { dispatch, start, settings, messages, moves, writes, notices } = await taggingFixture(t, mode);
+      settings.maxAttempts = 3;
+      const apply = await start();
+      const headers = t.mock.method(messages, 'getHeaders');
+      const query = t.mock.method(messages, 'query', async ({ folderId }) => ({
+        messages: moves.length && folderId === 'archive' && outcome === 'duplicate copies'
+          ? [42, 43].map(id => ({ id, headerMessageId: 'sample@example.invalid',
+            folder: { id: folderId, accountId: 'account' }, tags: ['manual'] })) : []
+      }));
+      messages.move = async (ids, folder) => {
+        moves.push({ ids, folder });
+        if (outcome === 'cancelled') {
+          await dispatch({ type: 'ea.batch.cancel', batchId: apply.batchId });
+          throw new DOMException('private response', 'AbortError');
+        }
+        // The original ID can still be visible while a copied message has
+        // not reached the destination index. Neither view proves rejection.
+        if (outcome === 'lost reply') throw new Error('private server error');
+      };
+      const result = await dispatch(apply);
+      assert.deepEqual(moves, [{ ids: [9], folder: 'archive' }]);
+      assert.deepEqual(writes, mode === 'move' ? [] : [{ id: 9, tags: ['classified'] }]);
+      assert.equal(headers.mock.callCount(), 0);
+      assert.equal(query.mock.callCount(), { cancelled: 1, 'lost reply': 4, 'duplicate copies': 2 }[outcome]);
+      assert.equal(result.phase, outcome === 'cancelled' ? 'cancelled' : 'done');
+      assert.deepEqual([result.ok, result.fail, result.moved, result.unconfirmedMoves], [0, 1, 0, 1]);
+      assert.deepEqual([result.uncheckedDestinations, result.imapTagChecks], [0, 0]);
+      assert.deepEqual(result.unconfirmedRows, [1]);
+      assert.equal(settings.lastBatch.unconfirmedMoves, 1);
+      assert.equal('unconfirmedRows' in settings.lastBatch, false);
+      assert.equal(settings.noTagFailures, undefined);
+      assert.match(result.failDetails[0].reason, outcome === 'duplicate copies' ? /multiple|more than one/i : /confirm/i);
+      assert.doesNotMatch(JSON.stringify(settings.lastBatch), /private|Aborted with status/);
+      assert.match(notices.at(-1), /1 move.*both folders.*cop/i);
+      assert.doesNotMatch(notices.at(-1), /1 moved|1 failed|cross-account|private|@|#1/i);
+    });
+  }
+}
+
+for (const scenario of ['unique', 'empty', 'paged', 'error', 'existing', 'no Message-ID', 'paused', 'late duplicates']) {
+  test(`a successful IMAP request checks the copy count without applying tags: ${scenario}`, async t => {
+    const paused = scenario === 'paused';
+    const { dispatch, start, settings, messages, moves, writes, notices } =
+      await taggingFixture(t, paused ? 'tag_move' : 'move');
+    if (paused) settings.noTagAccounts = ['account'];
+    if (scenario === 'no Message-ID') messages.getFull = async () => ({ parts: [], headers: {} });
+    settings.maxAttempts = 3;
+    const apply = await start();
+    const headers = t.mock.method(messages, 'getHeaders');
+    const candidate = { id: 42, headerMessageId: 'sample@example.invalid', folder: { id: 'archive' } };
+    let polls = 0;
+    messages.query = async () => {
+      if (!moves.length) return { messages: scenario === 'existing' ? [candidate] : [] };
+      polls++;
+      if (scenario === 'error') throw new Error('private mailbox path');
+      if (scenario === 'empty' || polls === 1) return { messages: [] };
+      if (scenario === 'paged') return { id: 'cursor', messages: [candidate] };
+      if (scenario === 'late duplicates') return { id: 'cursor', messages: [candidate, { ...candidate, id: 43 }] };
+      return { messages: [candidate] };
+    };
+    const result = await dispatch(apply);
+    const multiple = scenario === 'late duplicates';
+    const unchecked = !multiple && scenario !== 'unique' && !paused;
+    assert.equal(polls, ({ existing: 0, 'no Message-ID': 0, error: 1, empty: 4 })[scenario] ?? 2);
+    assert.equal(moves.length, 1);
+    assert.deepEqual([writes, headers.mock.callCount()], [[], 0]);
+    assert.deepEqual([result.ok, result.moved, result.fail, result.unconfirmedMoves],
+      multiple ? [0, 0, 1, 1] : [1, 1, 0, 0]);
+    assert.deepEqual([result.imapTagChecks, result.uncheckedDestinations], [0, Number(unchecked)]);
+    assert.equal(settings.lastBatch.uncheckedDestinations, Number(unchecked));
+    assert.equal(settings.noTagFailures, undefined);
+    assert.equal(/duplicate copies.*tags/i.test(notices.at(-1)), unchecked);
+    assert.doesNotMatch(notices.at(-1), /private mailbox|checked locally/);
+  });
+}
+
+test('a lost IMAP reply can be confirmed later without resending or guessing which copy to repair', async t => {
+  const { dispatch, start, settings, messages, moves, writes } = await taggingFixture(t, 'tag_move');
+  settings.maxAttempts = 3;
+  const apply = await start();
+  const get = messages.get;
+  const copy = { id: 42, headerMessageId: 'sample@example.invalid',
+    folder: { id: 'archive', accountId: 'account' }, tags: ['manual'] };
+  let refreshed = false;
+  messages.move = async (ids, folder) => {
+    moves.push({ ids, folder });
+    throw new Error('reply lost');
+  };
+  messages.get = async id => {
+    if (id === 42) return { ...copy, tags: writes.find(w => w.id === 42)?.tags || copy.tags };
+    if (refreshed) throw new Error('Message not found');
+    return get(id);
+  };
+  messages.query = async ({ folderId }) => {
+    const visible = refreshed && folderId === 'archive';
+    if (moves.length) refreshed = true;
+    return { messages: visible ? [copy] : [] };
+  };
+  const result = await dispatch(apply);
+  assert.deepEqual([result.ok, result.fail, result.moved, result.unconfirmedMoves, result.imapTagChecks], [1, 0, 1, 0, 1]);
+  assert.deepEqual(moves, [{ ids: [9], folder: 'archive' }]);
+  assert.deepEqual(writes, [{ id: 9, tags: ['classified'] }, { id: 42, tags: ['manual', 'classified'] }]);
+});
+
+test('preflight retries, a lost reply, new copies and a transfer share one ordered review count', async t => {
+  const { dispatch, settings, messages, writes, moves, notices } = await taggingFixture(t, 'move');
+  settings.maxAttempts = 3;
+  const selections = [11, 12, 13, 14, 15].map(id => ({ id }));
+  const header = id => 'message-' + id + '@example.invalid';
+  messages.getFull = async id => ({ parts: [], headers: { 'message-id': ['<' + header(id) + '>'] } });
+  await dispatch({ type: 'ea.batch.startWith', messages: selections });
+  await tick();
+  const review = await dispatch({ type: 'ea.batch.status' });
+  const items = review.reviewItems.map(({ id }) => ({ id, tags: id === 12 ? [] : ['classified'] }));
+  let failedRead = false;
+  messages.get = async id => {
+    if (id === 11 && !failedRead) {
+      failedRead = true;
+      throw new Error('temporary failure before submission');
+    }
+    return { id, folder: { id: 'inbox', accountId: id === 14 ? 'other' : 'account' },
+      headerMessageId: header(id), tags: ['manual'] };
+  };
+  messages.move = async ([id]) => {
+    moves.push(id);
+    if (id === 11 || id === 13) throw new Error('private server error');
+  };
+  messages.query = async ({ folderId, headerMessageId }) => {
+    const sent = moves.find(id => header(id) === headerMessageId);
+    if (!sent || sent === 11) return { messages: [] };
+    const ids = sent === 13 ? [36, 37] : [44];
+    return { messages: ids.map(id => ({ id, headerMessageId, folder: { id: folderId } })) };
+  };
+  const state = await dispatch({ type: 'ea.batch.apply', batchId: review.batchId, items });
+  assert.deepEqual(moves, [13, 14, 15, 11]);
+  assert.deepEqual(writes, []);
+  assert.deepEqual([state.total, state.ok, state.fail, state.moved, state.unconfirmedMoves], [5, 1, 4, 1, 3]);
+  assert.deepEqual(state.unconfirmedRows, [1, 3, 4]);
+  assert.match(state.failDetails.find(d => d.n === 3).reason, /multiple/i);
+  assert.equal(settings.lastBatch.unconfirmedMoves, 3);
+  assert.equal('unconfirmedRows' in settings.lastBatch, false);
+  assert.match(notices.at(-1), /1 processed, 1 moved, 1 failed.*3 move.*review/);
+  assert.doesNotMatch(notices.at(-1), /private|@|#1/);
+});
+
+test('an unknown account type cannot turn an empty local index into permission to resend', async t => {
+  const { dispatch, start, settings, messages, writes } = await taggingFixture(t, 'move');
+  settings.maxAttempts = 10;
+  messenger.accounts.list = async () => { throw new Error('offline'); };
+  const move = t.mock.method(messages, 'move', async () => { throw new Error('temporarily busy'); });
+  const result = await dispatch(await start());
+  assert.equal(move.mock.callCount(), 1);
+  assert.deepEqual([result.ok, result.fail, result.moved, result.unconfirmedMoves], [0, 1, 0, 1]);
+  assert.deepEqual(writes, []);
+});
+
 test('a completed move with an unindexed destination never reports a local tag check for that copy', async t => {
   const { dispatch, start, settings, moves, writes, notices } = await taggingFixture(t, 'tag_move');
   const result = await dispatch(await start());
@@ -613,7 +773,7 @@ test('a completed move with an unindexed destination never reports a local tag c
   assert.deepEqual([result.imapTagChecks, result.uncheckedDestinations], [0, 1]);
   assert.equal(settings.lastBatch.uncheckedDestinations, 1);
   assert.equal(settings.noTagFailures, undefined);
-  assert.match(notices.at(-1), /could not check tags.*destination folder/i);
+  assert.match(notices.at(-1), /could not verify.*destination folder.*duplicate copies.*tags/i);
   assert.doesNotMatch(notices.at(-1), /checked locally/);
 });
 
@@ -936,7 +1096,7 @@ for (const scenario of ['different headers', 'timeout', 'unreadable', 'cancelled
       { id: 9, tags: ['classified'] },
       ...(scenario === 'unchanged' ? [{ id: 42, tags: ['manual', 'recent', 'classified'] }] : [])
     ]);
-    if (timedOut) assert.match(result.failDetails[0].reason, /check both folders/i);
+    if (timedOut) assert.match(result.failDetails[0].reason, /could not confirm.*copy/i);
     assert.ok(!JSON.stringify(result).includes('private@example.invalid'));
   });
 }

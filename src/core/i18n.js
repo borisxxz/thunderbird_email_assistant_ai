@@ -125,10 +125,10 @@ export const MESSAGES = {
     okStat: 'Succeeded',
     processedStat: 'Processed',
     imapTagNote: 'IMAP tags checked locally only ({count}). Check the server after reconnecting.',
-    uncheckedTagNote: 'Could not check tags on {count} moved message(s). Check the destination folder before retrying.',
+    uncheckedDestinationNote: 'Could not verify {count} moved message(s) in the destination folder. Sync it and check for duplicate copies and missing tags.',
     failStat: 'Failed',
     checkStat: 'Needs review',
-    transferCheckNote: '{count} cross-account move(s) need review{rows}. Sync both folders and check the originals, copies and tags before retrying.',
+    moveCheckNote: '{count} move(s) to review{rows}. Before retrying, sync both folders and check the originals, number of copies and tags.',
     checkDetailMore: '+ {count} more to review',
     failDetailMore: '+ {count} more failed',
     analysisFailedNote: '{count} message(s) failed analysis and were skipped.',
@@ -197,9 +197,10 @@ export const MESSAGES = {
     alreadyInTarget: '{count} message(s) already in the target folder. No move needed.',
     moveDeleteDenied: 'Cannot move this message because the source folder does not allow deletion. No copy was made.',
     moveRightsUnknown: 'Could not check whether the source folder allows deletion. Check the connection and try again.',
-    moveUnconfirmed: 'Could not confirm the move. Check both folders before retrying.',
+    moveUnconfirmed: 'Could not confirm the move. A copy may already exist.',
+    moveMultipleCopies: 'Multiple messages with the same Message-ID appeared in the destination. Check for duplicates.',
     moveAccountUnknown: 'Could not verify the folder accounts. No move was requested.',
-    transferSourceUnknown: 'The original may still be in the source folder. The move is unconfirmed.',
+    transferSourceUnknown: 'Could not confirm the cross-account move. The original may still be in the source folder.',
     transferRequestFailed: 'The move request did not complete. A copy may already exist in the destination.',
     noFallbackFolder: 'No target folder for moving. {reason}',
     tagUnsupportedNote: 'Tagging paused for this account after repeated missing tags.',
@@ -219,7 +220,7 @@ export const MESSAGES = {
     advMaxTokens: 'Max tokens',
     advMaxTokensHelp: 'Leave empty to use the provider default.',
     advMaxAttempts: 'Retry attempts',
-    advMaxAttemptsHelp: 'Maximum attempts per message for retryable actions (1–10). Cross-account IMAP moves are submitted only once.',
+    advMaxAttemptsHelp: 'Maximum attempts per message for retryable actions (1–10). The assistant submits each IMAP move once per batch. Thunderbird may resend it.',
 
     // Connection tools
     fetchModels: 'Fetch Models',
@@ -365,10 +366,10 @@ export const MESSAGES = {
     okStat: '成功',
     processedStat: '已处理',
     imapTagNote: '仅在本机核对了 {count} 封 IMAP 邮件的标签。重连后请检查服务器是否保留标签。',
-    uncheckedTagNote: '有 {count} 封邮件已移动，未能核对目标标签。重试前请检查目标文件夹。',
+    uncheckedDestinationNote: '有 {count} 封已移动的邮件未能在目标文件夹核实。请同步该文件夹，检查副本数量和标签。',
     failStat: '失败',
     checkStat: '需检查',
-    transferCheckNote: '有 {count} 封跨账户移动待核对{rows}。重试前请先同步两个文件夹，检查原件、目标副本和标签。',
+    moveCheckNote: '有 {count} 封邮件的移动结果待核对{rows}。重试前请先同步两个文件夹，检查原件、副本数量和标签。',
     checkDetailMore: '另有 {count} 封需检查',
     failDetailMore: '另有 {count} 封失败',
     analysisFailedNote: '{count} 封邮件分析失败，已跳过。',
@@ -435,9 +436,10 @@ export const MESSAGES = {
     alreadyInTarget: '有 {count} 封邮件已在目标文件夹，无需移动。',
     moveDeleteDenied: '源文件夹不允许删除邮件，无法移动。未创建副本。',
     moveRightsUnknown: '无法确认源文件夹是否允许删除邮件。请检查连接后重试。',
-    moveUnconfirmed: '无法确认移动结果。重试前请先检查源文件夹和目标文件夹。',
+    moveUnconfirmed: '无法确认移动结果，目标文件夹可能已有副本。',
+    moveMultipleCopies: '目标文件夹出现多封 Message-ID 相同的邮件，请检查是否有重复副本。',
     moveAccountUnknown: '无法核对文件夹所属账户，未发起移动。',
-    transferSourceUnknown: '原邮件可能仍在原文件夹，无法确认移动完成。',
+    transferSourceUnknown: '无法确认跨账户移动完成，原邮件可能仍在原文件夹。',
     transferRequestFailed: '移动请求未正常结束，目标文件夹可能已有副本。',
     noFallbackFolder: '没有可用的移动目标文件夹。{reason}',
     tagUnsupportedNote: '多次写入后仍缺少标签，已暂停此账户的打标。',
@@ -457,7 +459,7 @@ export const MESSAGES = {
     advMaxTokens: '最大令牌数',
     advMaxTokensHelp: '单次生成的最大令牌（Token）数，留空使用默认值。',
     advMaxAttempts: '失败重试次数',
-    advMaxAttemptsHelp: '每封邮件可重试操作的最大尝试次数（1–10）。跨账户 IMAP 移动只提交一次。',
+    advMaxAttemptsHelp: '每封邮件可重试操作的最大尝试次数（1–10）。每批中，助手对每封邮件只提交一次 IMAP 移动。Thunderbird 仍可能重发。',
 
     // Connection tools
     fetchModels: '获取模型',
@@ -532,8 +534,8 @@ export function t(key, params) {
 
 export function batchCheckNote({ unconfirmedMoves, imapTagChecks, uncheckedDestinations }, rows = '') {
   return [
-    unconfirmedMoves && t('transferCheckNote', { count: unconfirmedMoves, rows }),
-    uncheckedDestinations && t('uncheckedTagNote', { count: uncheckedDestinations }),
+    unconfirmedMoves && t('moveCheckNote', { count: unconfirmedMoves, rows }),
+    uncheckedDestinations && t('uncheckedDestinationNote', { count: uncheckedDestinations }),
     imapTagChecks && t('imapTagNote', { count: imapTagChecks })
   ].filter(Boolean).join(' ');
 }

@@ -7,8 +7,8 @@ import { accountSkipReason, ensureTagsExist } from './core/tags.js';
 import { batchCheckNote, getLanguage, t } from './core/i18n.js';
 import { initVersionTracking } from './core/updates.js';
 import {
-  findMovedMessage, isMovedCopy, matchesReviewedHeaders, moveIsUnconfirmed,
-  moveWithConfirmation, pendingMoveDestination, prepareMove, registerMove, TransferNeedsCheck
+  inspectDestination, isMovedCopy, matchesReviewedHeaders, moveIsUnconfirmed,
+  MoveNeedsCheck, moveWithConfirmation, pendingMoveDestination, prepareMove, registerMove
 } from './core/move.js';
 import { scanSelection } from './core/selection.js';
 
@@ -421,30 +421,42 @@ async function writeAndVerifyTags(message, item, catalog, destination = false) {
   if (missing.length) throw new Error(t('tagReadFailed'));
 }
 
-// An intact tag set needs no repair. Before returning a target with missing
-// tags, confirm its identity and re-read the current manual tags.
-async function readTagDestination(item, destId, confirmed) {
-  const hmid = item.hmid;
-  if (batch.cancelRequested || !hmid) return;
+// Even "move only" can leave multiple copies if Thunderbird had to repeat
+// a COPY. A failed lookup after a successful send must never trigger a retry.
+async function locateDestination(item, destId) {
+  if (batch.cancelRequested || !item.hmid) return;
+  let result;
   try {
-    const moved = confirmed || await findMovedMessage(messenger.messages, destId, hmid, withTimeout, async delay => {
+    result = await inspectDestination(messenger.messages, destId, item.hmid, withTimeout, async delay => {
       await sleepOrCancel(delay);
       return !batch.cancelRequested;
     }, item.sourceFields);
-    if (!moved || moved.id === item.id || batch.cancelRequested) return;
+  } catch (error) {
+    if (!batch.cancelRequested) console.warn('Email Assistant: destination lookup skipped:', error?.message || error);
+    return;
+  }
+  if (result.multiple && !item.localMove) throw new MoveNeedsCheck('moveMultipleCopies');
+  if (result.match && result.match.id !== item.id) return result.match;
+}
+
+// An intact tag set needs no repair. Before returning a target with missing
+// tags, confirm its identity and re-read the current manual tags.
+async function readTagDestination(item, destId, moved, headersVerified) {
+  if (batch.cancelRequested) return;
+  try {
     if (Array.isArray(moved.tags) && item.tags.every(tag => moved.tags.includes(tag))) return moved;
     // A timeout confirmation already compared the actual message headers.
-    if (!confirmed && !await matchesReviewedHeaders(messenger.messages, item, moved.id, withTimeout)) return;
+    if (!headersVerified && !await matchesReviewedHeaders(messenger.messages, item, moved.id, withTimeout)) return;
     if (batch.cancelRequested) return;
     const defined = await tagDefinitionsMatch(item.tags, batch.catalog);
     const fresh = await withTimeout(messenger.messages.get(moved.id), 10000, 'Relocate read');
-    if (batch.cancelRequested || !isMovedCopy(fresh, moved.id, destId, hmid, item.sourceFields)) return;
+    if (batch.cancelRequested || !isMovedCopy(fresh, moved.id, destId, item.hmid, item.sourceFields)) return;
     if (!defined) throw new ActionBlocked(t('movedTagFailed'));
     return fresh;
   } catch (error) {
     if (error instanceof ActionBlocked) throw error;
     if (batch.cancelRequested) return;
-    console.warn('Email Assistant: post-move tag check skipped:', error.message || error);
+    console.warn('Email Assistant: post-move tag check skipped:', error?.message || error);
   }
 }
 
@@ -541,8 +553,8 @@ async function applyReview(items) {
     if (error instanceof TagMismatch && imapAccounts.has(error.accountId)) tagFailures.push(error.accountId);
   };
 
-  const checkDestination = async (item, destId, confirmed) => {
-    const target = await readTagDestination(item, destId, confirmed);
+  const checkDestinationTags = async (item, destId, moved, headersVerified) => {
+    const target = await readTagDestination(item, destId, moved, headersVerified);
     if (!target || myBatch.cancelRequested) return false;
     const account = messageAccount(target);
     if (item.tags.some(key => !target.tags.includes(key))) {
@@ -579,7 +591,8 @@ async function applyReview(items) {
       // Unknown account types get the same protection as IMAP. Local mail
       // stores can still use the normal completion path after a successful upload.
       const localSource = localAccounts.has(source);
-      item.transfer = source !== target && !(localSource && localAccounts.has(target))
+      item.localMove = localSource && localAccounts.has(target);
+      item.transfer = source !== target && !item.localMove
         ? { checkSource: !localSource } : null;
       await prepareMove(messenger.messages, item, src, destId, moveOwners, withTimeout);
       checkCancel();
@@ -587,9 +600,13 @@ async function applyReview(items) {
     const confirmed = await moveWithConfirmation(
       messenger.messages, item, destId, withTimeout, IMAP_TIMEOUT, checkCancel, requireSourceDeletion
     );
+    const checkTags = doTag && item.tagApplied;
+    const inspect = checkTags || !item.localMove;
+    const moved = inspect ? confirmed || await locateDestination(item, destId) : null;
     myBatch.moved += 1;
-    if (doTag && item.tagApplied && !await checkDestination(item, destId, confirmed)) {
-      // A read of the original cannot confirm the tags on its replacement.
+    const checked = moved && (!checkTags || await checkDestinationTags(item, destId, moved, !!confirmed));
+    if (inspect && !checked) {
+      // A read of the original says nothing about copies in the destination.
       item.imapChecked = false;
       myBatch.uncheckedDestinations++;
     }
@@ -646,11 +663,11 @@ async function applyReview(items) {
       if (item.imapChecked) myBatch.imapTagChecks++;
     } catch (error) {
       let reason;
-      if (error instanceof TransferNeedsCheck) {
+      if (error instanceof MoveNeedsCheck) {
         // Keep ok + fail equal to the reviewed total. The panel separates
         // these unresolved rows from definite failures within that total.
         myBatch.unconfirmedRows.push(item.idx);
-        reason = t(error.requestFailed ? 'transferRequestFailed' : 'transferSourceUnknown');
+        reason = t(error.reasonKey);
       } else if (error instanceof ActionBlocked) reason = error.message;
       else throw error;
       myBatch.fail += 1;
@@ -732,14 +749,18 @@ async function applyReview(items) {
   // when the user cancelled. Empty rows were already counted above.
   for (const { item, error } of failed) {
     myBatch.fail += 1;
+    if (moveIsUnconfirmed(item)) {
+      myBatch.unconfirmedRows.push(item.idx);
+      myBatch.failDetails.push({ n: item.idx, subject: item.subject || '', reason: t('moveUnconfirmed') });
+      continue;
+    }
     const reason = error ? String(error.message || error).slice(0, 120) : 'cancelled before processing';
-    const detail = !myBatch.cancelRequested && moveIsUnconfirmed(item) ? t('moveUnconfirmed') : reason;
     myBatch.failDetails.push({ n: item.idx, subject: item.subject || '',
-      reason: cancelled && !/cancelled/i.test(detail) ? `${detail} (cancelled)` : detail });
+      reason: cancelled && !/cancelled/i.test(reason) ? `${reason} (cancelled)` : reason });
     countMismatch(error);
     // Never overwrite unreadable tags or retry a failed tag write with a
-    // different label. A pending move can still complete on the server.
-    if ((doTag && !item.tagApplied) || moveIsUnconfirmed(item)) continue;
+    // different label.
+    if (doTag && !item.tagApplied) continue;
     try {
       await sleep(IMAP_DELAY);
       checkCancel();

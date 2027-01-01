@@ -252,7 +252,7 @@ test('analysis failures count once when cancelled and never introduce a fictitio
   assert.match(lines[3], /8 more/);
 });
 
-test('completed and cancelled cross-account moves show review rows separately from definite failures', async t => {
+test('completed and cancelled moves show review rows separately from definite failures', async t => {
   const { state, node, poll } = await panel(t);
   const status = node('inline-status');
   for (const phase of ['done', 'cancelled']) {
@@ -262,7 +262,7 @@ test('completed and cancelled cross-account moves show review rows separately fr
     assert.equal(node(phase === 'done' ? 'fail-label' : 'fail-label-2').textContent, 'Needs review');
     assert.equal(node('popup-body').dataset.checkMoves, 'true');
     assert.match(status.className, /warning/);
-    assert.match(status.children.at(-1), /5 cross-account.*\(#2–#4, #6, #8\).*both folders/i);
+    assert.match(status.children.at(-1), /5 move.*review.*\(#2–#4, #6, #8\).*both folders.*number of copies/i);
     if (phase === 'done') {
       assert.match(status.children.at(-1), /1 failed/);
       assert.match(node('fail-details').children.at(-1).textContent, /6 more to review/);
@@ -276,7 +276,7 @@ test('completed and cancelled cross-account moves show review rows separately fr
   await poll();
   assert.equal(node('popup-body').dataset.checkMoves, 'false');
   assert.equal(node('fail-label').textContent, 'Failed');
-  assert.doesNotMatch(status.children.at(-1), /#1|cross-account/i);
+  assert.doesNotMatch(status.children.at(-1), /#1|both folders/i);
 });
 
 test('IMAP results qualify local checks without obscuring counts or carrying the warning into another batch', async t => {
@@ -292,7 +292,7 @@ test('IMAP results qualify local checks without obscuring counts or carrying the
   }
   state.status = { phase: 'done', ok: 2, fail: 0, moved: 2, imapTagChecks: 1, uncheckedDestinations: 1 };
   await poll();
-  assert.match(status.children.at(-1), /check tags on 1.*destination folder.*IMAP.*locally/i);
+  assert.match(status.children.at(-1), /verify 1.*destination folder.*copies.*tags.*IMAP.*locally/i);
   assert.match(status.className, /warning/);
   state.status = { phase: 'done', ok: 1, fail: 0, moved: 1 };
   await poll();

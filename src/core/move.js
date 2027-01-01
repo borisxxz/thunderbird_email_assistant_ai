@@ -46,12 +46,14 @@ function matchesSource(candidate, original) {
   return Object.entries(original).every(([key, value]) => value == null || fields[key] === value);
 }
 
-// Only a complete, empty page proves absence. A cursor or multiple matches
+// An empty page only describes the current index. A cursor or multiple matches
 // must never be treated as a single copy, even if a later lookup returns one.
 async function copies(messages, folderId, hmid, withTimeout, what, timeout = 10000) {
   if (!hmid || !folderId) return null;
   const page = await withTimeout(messages.query({ folderId, headerMessageId: hmid }), timeout, what);
-  return !page?.id && Array.isArray(page?.messages) ? page.messages : null;
+  if (!Array.isArray(page?.messages)) return null;
+  // Two visible matches are enough to rule out uniqueness even on page one.
+  return !page.id || page.messages.length > 1 ? page.messages : null;
 }
 
 function uniqueCopy(rows, destId, hmid, sourceFields) {
@@ -62,7 +64,7 @@ function uniqueCopy(rows, destId, hmid, sourceFields) {
   return match;
 }
 
-export async function findMovedMessage(messages, destId, hmid, withTimeout, waitForIndex, sourceFields) {
+export async function inspectDestination(messages, destId, hmid, withTimeout, waitForIndex, sourceFields) {
   const deadline = Date.now() + 10000;
   let rows = await copies(messages, destId, hmid, withTimeout, 'Relocate query');
   // Thunderbird can resolve MOVE before it indexes the destination headers.
@@ -76,7 +78,9 @@ export async function findMovedMessage(messages, destId, hmid, withTimeout, wait
       rows = await copies(messages, destId, hmid, withTimeout, 'Relocate query', remaining);
     }
   }
-  return uniqueCopy(rows, destId, hmid, sourceFields);
+  // A successful move can include a client retry of UID COPY. Distinguish
+  // newly visible duplicates from a destination that has not synced yet.
+  return { match: uniqueCopy(rows, destId, hmid, sourceFields), multiple: rows?.length > 1 };
 }
 
 // Record the reviewed targets up front, then refine automatic destinations
@@ -124,12 +128,12 @@ export function moveIsUnconfirmed(item) {
   return !!pending && !pending.verifiedRejection;
 }
 
-// The copy and the removal of the original have separate outcomes. This
-// signal is only raised after invoking messages.move, never by a preflight.
-export class TransferNeedsCheck extends Error {
-  constructor(requestFailed) {
-    super('Cross-account move needs verification');
-    this.requestFailed = requestFailed;
+// An already submitted move that requires manual review. Preflight failures
+// and pending operations that can still be confirmed take different paths.
+export class MoveNeedsCheck extends Error {
+  constructor(reasonKey) {
+    super('Move could not be confirmed');
+    this.reasonKey = reasonKey;
   }
 }
 
@@ -169,6 +173,7 @@ async function checkMove(messages, item, pending, withTimeout, timeout, checkCan
     pending.mayRetry = false;
     if (!match || match.id === item.id || (pending.candidateId && pending.candidateId !== match.id)) {
       pending.ambiguous = true;
+      if (rows?.length > 1 && !item.localMove) throw new MoveNeedsCheck('moveMultipleCopies');
       throw unconfirmed();
     }
     pending.candidateId = match.id;
@@ -188,8 +193,8 @@ async function checkMove(messages, item, pending, withTimeout, timeout, checkCan
   return match;
 }
 
-// A timeout stops waiting, not the IMAP operation. Recheck a prior rejection
-// immediately before resending, since a copy can arrive between retry rounds.
+// IMAP errors can follow an accepted COPY, even while the original is still
+// visible and the destination index is empty. Only local stores may resend.
 export async function moveWithConfirmation(messages, item, destId, withTimeout, timeout, checkCancel = () => {}, beforeSend) {
   const pending = pendingMoves.get(item);
   if (pending) {
@@ -216,16 +221,17 @@ export async function moveWithConfirmation(messages, item, destId, withTimeout, 
   } catch (error) {
     // An upload can be accepted even if its reply is lost. An empty local
     // destination is insufficient evidence to repeat an APPEND.
-    if (item.transfer) throw new TransferNeedsCheck(true);
-    if (error.name === 'AbortError') throw error;
-    const timedOut = error.name === 'TimeoutError' || timeoutText.test(String(error.message || error));
-    const failed = { destId, mayRetry: !timedOut, error };
+    if (item.transfer) throw new MoveNeedsCheck('transferRequestFailed');
+    const aborted = error?.name === 'AbortError';
+    const timedOut = error?.name === 'TimeoutError' || timeoutText.test(String(error?.message || error));
+    const failed = { destId, mayRetry: item.localMove && !aborted && !timedOut, error };
     pendingMoves.set(item, failed);
+    if (aborted) throw error;
     const confirmed = await checkMove(messages, item, failed, withTimeout, timeout, checkCancel);
     if (!confirmed) throw error;
     return confirmed;
   }
   // Even a resolved move and an onMoved event can precede an IMAP source
   // reappearing at the next sync. Leave both copies alone in that case.
-  if (item.transfer?.checkSource) throw new TransferNeedsCheck(false);
+  if (item.transfer?.checkSource) throw new MoveNeedsCheck('transferSourceUnknown');
 }

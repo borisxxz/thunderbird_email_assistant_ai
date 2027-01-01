@@ -1,12 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { findMovedMessage, moveIdentity, moveWithConfirmation } from '../src/core/move.js';
+import { inspectDestination, moveIdentity, moveIsUnconfirmed, moveWithConfirmation } from '../src/core/move.js';
 
 const destination = id => ({ id, headerMessageId: 'sample@example.invalid', folder: { id: 'archive' } });
 
 function fixture() {
   const headers = { 'message-id': ['<sample@example.invalid>'] };
-  const item = { id: 9, hmid: 'sample@example.invalid', identity: moveIdentity(headers) };
+  const item = { id: 9, hmid: 'sample@example.invalid', identity: moveIdentity(headers), localMove: true };
   const state = { calls: 0, present: true, matches: [] };
   const messages = {
     async getHeaders() { return headers; },
@@ -30,7 +30,7 @@ function fixture() {
     run: () => moveWithConfirmation(messages, item, 'archive', task => task, 30000) };
 }
 
-test('a transient rejection is retried when the original is still present', async () => {
+test('a local rejection is retried when the original is still present', async () => {
   const { state, run } = fixture();
   state.error = new Error('temporarily busy');
   await assert.rejects(run(), /temporarily busy/);
@@ -38,6 +38,24 @@ test('a transient rejection is retried when the original is still present', asyn
   await run();
   assert.equal(state.calls, 2);
 });
+
+for (const error of [new Error('temporarily busy'), new DOMException('cancelled', 'AbortError')]) {
+  test(`an IMAP ${error.name} cannot authorize a replay or a failure marker while both indexes are stale`, async () => {
+    const { state, item, run } = fixture();
+    item.localMove = false;
+    state.error = error;
+    await assert.rejects(run(), error);
+    assert.equal(moveIsUnconfirmed(item), true);
+    state.error = null;
+    await assert.rejects(run(), error);
+    assert.equal(moveIsUnconfirmed(item), true);
+    state.present = false;
+    state.matches = [destination(14)];
+    assert.deepEqual(await run(), destination(14));
+    assert.equal(moveIsUnconfirmed(item), false);
+    assert.equal(state.calls, 1);
+  });
+}
 
 test('time out, then confirm late delivery without repeating the move', async () => {
   const { state, run } = fixture();
@@ -143,7 +161,7 @@ test('conflicting or incomplete destination results are not relocation candidate
     { ...destination(14), folder: { id: 'inbox' } }, { ...destination(14), folder: undefined },
     { ...destination(14), headerMessageId: 'other@example.invalid' }, { ...destination(14), headerMessageId: undefined }]) {
     state.matches = [match];
-    assert.equal(await findMovedMessage(messages, 'archive', item.hmid, x => x), null);
+    assert.deepEqual(await inspectDestination(messages, 'archive', item.hmid, x => x), { match: null, multiple: false });
   }
 });
 
@@ -156,7 +174,7 @@ test('missing source with zero or ambiguous matches never counts as moved', asyn
   await assert.rejects(run(), /could not be confirmed/);
   state.matches.pop();
   state.nextPage = 'another-page';
-  assert.equal(await findMovedMessage(messages, 'archive', item.hmid, x => x), null);
+  assert.deepEqual(await inspectDestination(messages, 'archive', item.hmid, x => x), { match: null, multiple: false });
   item.hmid = '';
   await assert.rejects(run(), /could not be confirmed/);
   assert.equal(state.calls, 1);
@@ -173,6 +191,8 @@ test('cancellation does not start another IMAP request', async () => {
 test('relocation polling stops at the first ambiguous page, even if only one copy would remain', async () => {
   for (const page of [
     { messages: [destination(7), destination(8)] },
+    { id: 'cursor', messages: [destination(7), destination(8)] },
+    { id: 'cursor', messages: [destination(7)] },
     { id: 'cursor', messages: [] },
     { messages: [{ ...destination(7), folder: { id: 'other' } }] },
     {}
@@ -180,11 +200,12 @@ test('relocation polling stops at the first ambiguous page, even if only one cop
     const responses = [{ messages: [] }, page, { messages: [destination(7)] }];
     const api = { query: async () => responses.shift() };
     const delays = [];
-    const match = await findMovedMessage(api, 'archive', 'sample@example.invalid', x => x, async ms => {
+    const { match, multiple } = await inspectDestination(api, 'archive', 'sample@example.invalid', x => x, async ms => {
       delays.push(ms);
       return true;
     });
     assert.equal(match, null);
+    assert.equal(multiple, page.messages?.length > 1);
     assert.equal(delays.length, 1);
     assert.equal(responses.length, 1);
   }
@@ -195,7 +216,7 @@ test('relocation polling is bounded and cancellation stops before another query'
     let queries = 0;
     const api = { query: async () => { queries++; return { messages: [] }; } };
     const delays = [];
-    const match = await findMovedMessage(api, 'archive', 'sample', x => x, async ms => {
+    const { match } = await inspectDestination(api, 'archive', 'sample', x => x, async ms => {
       delays.push(ms);
       return proceed;
     });
@@ -225,7 +246,7 @@ test('slow successful empty queries share a single ten-second relocation budget'
     now += 4800;
     return task;
   };
-  const match = await findMovedMessage(api, 'archive', 'sample', withTimeout, async ms => {
+  const { match } = await inspectDestination(api, 'archive', 'sample', withTimeout, async ms => {
     now += ms;
     return true;
   });
