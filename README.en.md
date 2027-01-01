@@ -117,12 +117,14 @@ git remote set-url github git@github.com:borisxxz/thunderbird_email_assistant_ai
 
 ### Routine release
 
-Update the manifest, package and lockfile root versions together and add localized notes in `src/core/changelog.js`. Run `npm ci`, `npm test` and `npm run build` before publishing. After both sites are live, run `node scripts/verify-release.mjs v<version> --wait` to check both feeds and all three XPI links.
+Update the manifest, package and lockfile root versions together and add localized notes in `src/core/changelog.js`. Run `npm ci`, `npm test` and `npm run build` before publishing.
 
 1. Choose a new version and leave the live CNB feed on the previous downloadable XPI while preparing it. Fast-forward main, verify identity, permissions, channel URLs and loading, then push only the matching `v<version>` tag for the tested GitHub main commit.
 2. GitHub validates both flavors before publishing the draft with all four attachments. Manual workflow runs only build and verify. Existing releases and tags are never overwritten.
 3. Only upstream tag pushes run `sync-cnb`. If `CNB_TOKEN` is missing, the mirror job fails and the GitHub release stays published. Restore the secret and rerun only the failed job, or follow the next step for manual recovery. The workflow fast-forwards CNB main and adds only this tag. It advances both copies of the feed after the CNB download matches the staged XPI contents. Review any divergence before continuing.
 4. For manual recovery, confirm both sites point to the tested commit, then push this tag only where missing. Download the GitHub release’s `*-cnb.xpi` to a temporary directory, run `python test/release-check.py promote <path>` and inspect the change to `updates-cnb.json`. Fast-forward both sites to the same feed commit. Investigate mismatched packages before continuing. Check both links in isolated profiles.
+
+After publishing, run `node scripts/verify-release.mjs v0.0.29 --wait` with the actual release version. The `v` prefix is optional. The script polls for up to 20 minutes, checks the add-on ID, version and link in each feed, then downloads all three XPIs and checks their versions, IDs and update URLs. The manifests (including permissions) and files must match across packages except for the update URL. Compare each reported SHA-256 with an independent record for that asset and test client upgrades using the [smoke checklist](doc/smoke-test.md).
 
 ### Two update channels
 
