@@ -116,13 +116,17 @@ For debugging only, use **Debug Add-ons → Load Temporary Add-on…** with a ZI
 
 ### One-time setup
 
-1. Create a CNB access token: [cnb.cool](https://cnb.cool) → avatar → Settings → **Personal access tokens** → new token (repo write access)
-2. Add it to GitHub secrets: repo **Settings → Secrets and variables → Actions → New repository secret**, name `CNB_TOKEN`, value = the token
+1. Create a dedicated [CNB access token](https://cnb.cool/profile/token) with limited scope and lifetime. Grant only repository code read/write access (`repo-code:rw`). Read-only deploy tokens cannot push.
+2. In the GitHub repository, open **Settings → Secrets and variables → Actions → New repository secret**. Enter `CNB_TOKEN` for Name and paste only the token in Secret. Omit the username, prefixes and quotes.
 3. Make sure the `github` remote uses SSH (a global git `insteadOf` rewrite may redirect GitHub HTTPS to a mirror, which breaks pushes):
 
 ```bash
 git remote set-url github git@github.com:borisxxz/thunderbird_email_assistant_ai.git
 ```
+
+### Check CNB sync access
+
+Once both sites point to the same `main` commit, open **Actions → Release → Run workflow** in the upstream GitHub repository and select `main`. The isolated `check-cnb` job reads CNB main with the sync secret, verifies the commit and runs `git push --dry-run`. It does not change any branches, tags or releases. If the commits differ, review both branches first. A successful check confirms the Git push connection. Branch and tag protections still apply to real updates.
 
 ### Routine release
 

@@ -106,6 +106,52 @@ jobs:
           test "$(gh release view "$tag" --json assets --jq '.assets | length')" = 4
           gh release edit "$tag" --draft=false
 
+  # Keep the secret separate from the checkout, dependencies and build scripts.
+  check-cnb:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.repository == 'borisxxz/thunderbird_email_assistant_ai'
+    runs-on: ubuntu-latest
+    permissions: {}
+    timeout-minutes: 5
+    steps:
+      - name: Check CNB push access without changing refs
+        env:
+          CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! ${CNB_TOKEN:-} =~ ^[^[:space:]]+$ ]]; then
+            echo "::error::Set CNB_TOKEN to the access token alone."
+            exit 1
+          fi
+          export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0
+          work=$(mktemp -d)
+          cd "$work"
+          git init --bare --quiet
+          git remote add cnb "https://cnb@cnb.cool/boris007/thunderbird_email_assistant_ai.git"
+          git config http.followRedirects false
+          git config http.https://cnb.cool/.proactiveAuth basic
+          export GIT_ASKPASS="$work/askpass"
+          trap 'rm -f "$GIT_ASKPASS"' EXIT
+          printf '%s\n' '#!/bin/sh' 'printf "%s\n" "$CNB_TOKEN"' > "$GIT_ASKPASS"
+          chmod 700 "$GIT_ASKPASS"
+          if ! git fetch --quiet --no-tags --depth=1 cnb refs/heads/main >/dev/null 2>&1; then
+            echo "::error::Could not fetch CNB main. Check connectivity and CNB_TOKEN."
+            exit 1
+          fi
+          if [[ "$(git rev-parse --verify FETCH_HEAD)" != "$GITHUB_SHA" ]]; then
+            echo "::error::CNB main differs from the selected GitHub commit."
+            exit 1
+          fi
+          if ! report=$(git push --dry-run --no-follow-tags --porcelain cnb "$GITHUB_SHA:refs/heads/main" 2>/dev/null); then
+            echo "::error::CNB push dry run failed. Check connectivity and code write access."
+            exit 1
+          fi
+          if ! grep -q $'^=\t.*:refs/heads/main\t' <<< "$report"; then
+            echo "::error::CNB main changed during the check."
+            exit 1
+          fi
+          echo "CNB push dry run passed for the matching main commit. No refs changed."
+
   # The mirror receives this tag only. A feed-only branch push cannot trigger this job.
   sync-cnb:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && github.repository == 'borisxxz/thunderbird_email_assistant_ai'

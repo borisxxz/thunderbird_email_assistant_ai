@@ -122,13 +122,17 @@ QQ 邮箱和 Gmail 等内置规则按账户首个身份的地址识别，缺少�
 
 ### 首次配置（一次性）
 
-1. 创建 CNB 访问令牌：[cnb.cool](https://cnb.cool) → 头像 → 设置 → **个人访问令牌** → 新建（勾选仓库写权限）
-2. 添加到 GitHub 仓库密钥：仓库 **Settings → Secrets and variables → Actions → New repository secret**，Name 填 `CNB_TOKEN`，Value 填令牌
+1. 在 [CNB 访问令牌](https://cnb.cool/profile/token) 创建专用令牌，限制使用范围和期限，只授权仓库代码读写（`repo-code:rw`）。只读部署令牌无法推送。
+2. 在 GitHub 仓库的 **Settings → Secrets and variables → Actions → New repository secret** 中，Name 填 `CNB_TOKEN`，Secret 只粘贴令牌本身。不要附加用户名、前缀或引号。
 3. 确认 `github` remote 使用 SSH（本机全局 git 配置会把 GitHub HTTPS 重写到镜像，HTTPS 推送会失败）：
 
 ```bash
 git remote set-url github git@github.com:borisxxz/thunderbird_email_assistant_ai.git
 ```
+
+### 检查 CNB 同步权限
+
+两站的 `main` 指向同一提交后，在官方 GitHub 仓库选择 **Actions → Release → Run workflow**，分支选 `main`。独立的 `check-cnb` 任务使用同步密钥读取 CNB 的主分支，核对提交后执行 `git push --dry-run`。检查不会推送提交或标签，也不会创建发布。若提示主分支不一致，请先检查两站差异。成功表示当次 Git 推送连接可用，实际写入仍受分支和标签保护规则约束。
 
 ### 日常发布
 

@@ -74,6 +74,22 @@ test('both build services package each channel with the installed tools', () => 
   }
 });
 
+test('the manual CNB check runs only on upstream main and cannot publish', () => {
+  const workflow = read('.github/workflows/release.yml').replaceAll('\r', '');
+  const job = workflow.split('\n  check-cnb:\n')[1].split('\n  sync-cnb:\n')[0];
+  assert.equal(job.match(/^    if: (.+)$/m)[1], "github.event_name == 'workflow_dispatch'" +
+    " && github.ref == 'refs/heads/main' && github.repository == 'borisxxz/" + repo + "'");
+  assert.match(job, /^    permissions: \{\}$/m);
+  assert.doesNotMatch(job, /uses:|gh release|mirror-tag\.sh|git tag|git commit/);
+  assert.ok(job.includes('CNB_TOKEN: ${{ secrets.CNB_TOKEN }}'));
+  assert.ok(job.includes('git config http.followRedirects false'));
+  const remotes = workflow.match(/git remote add cnb .+/g);
+  assert.deepEqual(remotes, Array(2).fill('git remote add cnb "https://cnb@cnb.cool/boris007/' + repo + '.git"'));
+  assert.deepEqual(job.match(/git push [^)]*/g), [
+    'git push --dry-run --no-follow-tags --porcelain cnb "$GITHUB_SHA:refs/heads/main" 2>/dev/null'
+  ]);
+});
+
 test('only upstream tag pushes may run the official CNB mirror', () => {
   const job = read('.github/workflows/release.yml').split('  sync-cnb:')[1];
   assert.ok(job.includes('bash test/mirror-tag.sh "$GITHUB_REF_NAME" "$RUNNER_TEMP"/verified/*-cnb.xpi'));
