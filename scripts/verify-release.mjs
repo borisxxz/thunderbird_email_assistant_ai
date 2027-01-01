@@ -1,110 +1,169 @@
 #!/usr/bin/env node
-// Release verifier: confirms both update channels actually serve a version.
-// Usage: node scripts/verify-release.mjs [version] [--wait]
-//   version   defaults to manifest.json's version
-//   --wait    poll up to 20 minutes until both channels are live
-import fs from 'fs';
-import { execFile } from 'child_process';
+// Usage: node scripts/verify-release.mjs [vX.Y.Z | X.Y.Z] [--wait]
+import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { pathToFileURL } from 'node:url';
+import { isDeepStrictEqual, promisify } from 'node:util';
+import { crc32 } from 'node:zlib';
+import AdmZip from 'adm-zip';
 
-const version = process.argv.find(a => /^\d+\.\d+\.\d+$/.test(a))
-  || JSON.parse(fs.readFileSync('manifest.json', 'utf8')).version;
-const wait = process.argv.includes('--wait');
+const manifest = JSON.parse(readFileSync(new URL('../manifest.json', import.meta.url), 'utf8'));
+const id = manifest.browser_specific_settings.gecko.id;
+const github = 'https://github.com/borisxxz/thunderbird_email_assistant_ai';
+const cnb = 'https://cnb.cool/boris007/thunderbird_email_assistant_ai/-';
+const feeds = {
+  github: github + '/releases/latest/download/updates.json',
+  cnb: cnb + '/git/raw/main/updates-cnb.json',
+};
+const sha256 = data => createHash('sha256').update(data).digest('hex');
+const MiB = 1024 * 1024;
 
-const GH = 'https://github.com/borisxxz/thunderbird_email_assistant_ai';
-const CNB = 'https://cnb.cool/boris007/thunderbird_email_assistant_ai';
-
-const checks = [
-  { name: 'GitHub updates.json', kind: 'json', url: `${GH}/releases/latest/download/updates.json` },
-  { name: 'GitHub -github.xpi', kind: 'head', url: `${GH}/releases/download/v${version}/email_assistant-${version}-github.xpi` },
-  { name: 'GitHub -cnb.xpi', kind: 'head', url: `${GH}/releases/download/v${version}/email_assistant-${version}-cnb.xpi` },
-  { name: 'CNB updates-cnb.json', kind: 'json', url: `${CNB}/-/git/raw/main/updates-cnb.json` },
-  { name: 'CNB -cnb.xpi', kind: 'head', url: `${CNB}/-/releases/download/v${version}/email_assistant-${version}-cnb.xpi` },
-];
-
-// Node fetch to github.com is unreliable behind some networks; curl follows
-// the same redirects and usually gets through — use it as a fallback.
-function curlJson(url) {
-  return new Promise((resolve, reject) => {
-    execFile('curl', ['-sSL', '--max-time', '25', url], (err, stdout) => {
-      if (err) return reject(err);
-      try { resolve(JSON.parse(stdout)); } catch (e) { reject(e); }
-    });
-  });
-}
-function curlHead(url) {
-  return new Promise((resolve, reject) => {
-    execFile('curl', ['-sIL', '--max-time', '25', url], (err, stdout) => {
-      if (err) return reject(err);
-      const codes = [...stdout.matchAll(/^HTTP\/[\d.]+ (\d+)/gim)].map(m => Number(m[1]));
-      const size = (stdout.match(/^content-length: *(\d+)/im) || [])[1];
-      if (!codes.length) return reject(new Error('no status line'));
-      resolve({ ok: codes[codes.length - 1] === 200, status: codes[codes.length - 1], size });
-    });
-  });
+// Only report diagnostics we control. Network errors can contain signed URLs,
+// and invalid responses may contain arbitrary text.
+class CheckError extends Error {}
+function check(condition, message) {
+  if (!condition) throw new CheckError(message);
 }
 
-async function check(c) {
-  const signal = AbortSignal.timeout(25000);
+export function parseArgs(args) {
+  const versions = args.filter(arg => arg !== '--wait');
+  const waitCount = args.length - versions.length;
+  const match = /^v?(\d+\.\d+\.\d+)$/.exec(versions[0] ?? manifest.version);
+  check(match && versions.length <= 1 && waitCount <= 1,
+    'Usage: node scripts/verify-release.mjs [vX.Y.Z | X.Y.Z] [--wait]');
+  return { version: match[1], wait: waitCount === 1 };
+}
+
+async function download(url, limit) {
   try {
-    if (c.kind === 'json') {
-      let data;
-      try {
-        const resp = await fetch(c.url, { signal, redirect: 'follow' });
-        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-        data = await resp.json();
-      } catch (fetchErr) {
-        data = await curlJson(c.url); // network fallback
-        void fetchErr;
-      }
-      const addons = data.addons || {};
-      const entry = Object.values(addons)[0];
-      const seen = entry && entry.updates && entry.updates[0] && entry.updates[0].version;
-      return seen === version
-        ? { ok: true, detail: `version ${seen}` }
-        : { ok: false, detail: `serves ${seen || 'nothing'}, expected ${version}` };
+    const response = await fetch(url, { signal: AbortSignal.timeout(25000) });
+    check(response.status === 200, 'HTTP ' + response.status);
+    check(!response.redirected || response.url.startsWith('https://'), 'insecure redirect');
+    check(response.body, 'empty response');
+    const chunks = [];
+    let size = 0;
+    for await (const chunk of response.body) {
+      size += chunk.length;
+      check(size <= limit, 'response too large');
+      chunks.push(chunk);
     }
-    try {
-      const resp = await fetch(c.url, { method: 'HEAD', signal, redirect: 'follow' });
-      const size = resp.headers.get('content-length');
-      return resp.ok
-        ? { ok: true, detail: `HTTP ${resp.status}${size ? `, ${size} bytes` : ''}` }
-        : { ok: false, detail: `HTTP ${resp.status}` };
-    } catch (fetchErr) {
-      const r = await curlHead(c.url); // network fallback
-      void fetchErr;
-      return r.ok
-        ? { ok: true, detail: `HTTP ${r.status}${r.size ? `, ${r.size} bytes` : ''}` }
-        : { ok: false, detail: `HTTP ${r.status}` };
-    }
+    return Buffer.concat(chunks);
   } catch (err) {
-    return { ok: false, detail: String(err.message || err) };
+    if (err instanceof CheckError) throw err;
+    // Some networks can reach GitHub only via curl. Preserve the binary body.
+    const { stdout } = await promisify(execFile)('curl', [
+      '-q', '-fsSL', '--proto', '=https', '--max-time', '25', '--max-filesize', String(limit),
+      '--write-out', '%{http_code}', url,
+    ], { encoding: 'buffer', windowsHide: true, maxBuffer: limit + 3 });
+    check(stdout.subarray(-3).toString() === '200', 'unexpected HTTP status');
+    return stdout.subarray(0, -3);
   }
 }
 
-async function runOnce() {
-  const results = await Promise.all(checks.map(async c => ({ c, r: await check(c) })));
-  for (const { c, r } of results) {
-    console.log(`${r.ok ? 'PASS' : 'FAIL'}  ${c.name}${r.detail ? `  (${r.detail})` : ''}`);
-  }
-  return results.every(x => x.r.ok);
+function checkFeed(bytes, version, link) {
+  const { addons } = JSON.parse(bytes);
+  const updates = addons?.[id]?.updates;
+  check(Object.keys(addons ?? {}).length === 1 && Array.isArray(updates) && updates.length === 1,
+    'expected one update for this extension');
+  check(updates[0]?.version === version, 'expected version ' + version);
+  check(updates[0].update_link === link, 'wrong download link');
 }
 
-(async () => {
+function inspectXpi(bytes, version, channel) {
+  const files = new Map();
+  let item;
+  let size = 0;
+  for (const entry of new AdmZip(bytes).getEntries()) {
+    if (entry.isDirectory) continue;
+    size += entry.header.size;
+    check(size <= 32 * MiB, 'unpacked XPI too large');
+    const data = entry.getData();
+    check(data.length === entry.header.size && crc32(data) === entry.header.crc, 'corrupt XPI entry');
+    if (entry.entryName === 'manifest.json') item = JSON.parse(data);
+    else files.set(entry.entryName, sha256(data));
+  }
+  const gecko = item?.browser_specific_settings?.gecko;
+  check(gecko?.id === id, 'missing manifest or wrong extension ID');
+  check(item.version === version, 'wrong package version');
+  check(gecko.update_url === feeds[channel], 'wrong package update URL');
+  const required = [item.background?.page, 'background-bundle.js', item.options_ui?.page,
+    ...Object.values(item.icons ?? {})];
+  check(required.every(name => files.has(name)), 'missing extension entry');
+
+  // A public version may predate the working tree. Compare the published
+  // manifests to one another, including permissions, except for the feed.
+  delete gecko.update_url;
+  return { manifest: item, files };
+}
+
+async function verify(name, run) {
+  try {
+    return { name, ok: true, ...await run() };
+  } catch (err) {
+    return { name, ok: false, detail: err instanceof CheckError ? err.message : 'unavailable or invalid response' };
+  }
+}
+
+export async function verifyRelease(version) {
+  const base = '/releases/download/v' + version + '/email_assistant-' + version;
+  const gh = github + base + '-github.xpi';
+  const cn = cnb + base + '-cnb.xpi';
+  const feed = (name, channel, link) => verify(name, async () => {
+    checkFeed(await download(feeds[channel], MiB), version, link);
+    return { detail: 'version ' + version };
+  });
+  const results = await Promise.all([
+    feed('GitHub updates.json', 'github', gh),
+    feed('CNB updates-cnb.json', 'cnb', cn),
+  ]);
+  // During propagation, wait for both feeds before downloading any packages.
+  if (results.some(r => !r.ok)) return results;
+
+  const xpi = (name, channel, url) => verify(name, async () => {
+    const bytes = await download(url, 8 * MiB);
+    const contents = inspectXpi(bytes, version, channel);
+    return { contents, detail: bytes.length + ' bytes, SHA-256 ' + sha256(bytes) };
+  });
+  const packages = await Promise.all([
+    xpi('GitHub -github.xpi', 'github', gh),
+    xpi('GitHub -cnb.xpi', 'cnb', github + base + '-cnb.xpi'),
+    xpi('CNB -cnb.xpi', 'cnb', cn),
+  ]);
+  results.push(...packages);
+  if (packages.every(r => r.ok)) {
+    const ok = packages.every(r => isDeepStrictEqual(r.contents, packages[0].contents));
+    results.push({ name: 'Cross-channel contents', ok, detail: ok ? 'match' : 'manifest or files differ' });
+  }
+  return results;
+}
+
+async function main() {
+  const { version, wait } = parseArgs(process.argv.slice(2));
   console.log(`Verifying release v${version} on both channels...`);
-  if (!wait) {
-    process.exit((await runOnce()) ? 0 : 1);
-  }
   const deadline = Date.now() + 20 * 60 * 1000;
-  let attempt = 0;
-  while (Date.now() < deadline) {
-    attempt++;
-    console.log(`\n--- attempt ${attempt} (${new Date().toISOString()}) ---`);
-    if (await runOnce()) {
-      console.log(`\nRelease v${version} is live on both channels.`);
-      process.exit(0);
+  do {
+    const results = await verifyRelease(version);
+    for (const { name, ok, detail } of results) {
+      console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}  (${detail})`);
     }
-    await new Promise(r => setTimeout(r, 30000));
+    if (results.every(r => r.ok)) {
+      console.log(`Release v${version} is live on both channels.`);
+      return;
+    }
+    if (!wait) return 1;
+    await sleep(Math.min(30000, Math.max(0, deadline - Date.now())));
+  } while (Date.now() < deadline);
+  console.error(`Timed out waiting for v${version} to go live.`);
+  return 1;
+}
+
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  try {
+    process.exitCode = await main() ?? 0;
+  } catch (err) {
+    console.error(err instanceof CheckError ? err.message : 'Release verification failed.');
+    process.exitCode = 1;
   }
-  console.error(`\nTimed out waiting for v${version} to go live.`);
-  process.exit(1);
-})();
+}

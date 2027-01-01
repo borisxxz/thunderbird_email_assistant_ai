@@ -19,6 +19,7 @@
     "package": "web-ext build --overwrite-dest --ignore-files \"AGENTS.md\" \"项目交接.md\" \"src/\" \"node_modules/\" \"package.json\" \"package-lock.json\" \"webpack.config.js\" \"build.bash\" \"doc/\" \"scripts/\" \"test/\" \"updates-cnb.json\""
   },
   "devDependencies": {
+    "adm-zip": "0.6.3",
     "domutils": "file:./scripts/domutils-compat",
     "web-ext": "^10.10.0",
     "webpack": "^5.99.9",
