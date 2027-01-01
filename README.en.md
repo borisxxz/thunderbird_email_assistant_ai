@@ -9,13 +9,19 @@ English | **[中文](./README.md)**
 
 > AI mail assistant for Thunderbird — tag, file and summarize your inbox with any LLM (Ollama, OpenAI, Gemini, Claude, Mistral, DeepSeek or your own gateway). Fully bilingual 中文/English.
 
-## Main branch preview — incoming mail
+## Main branch preview — incoming mail and providers
 
-Compared with `mcjkrs/thunderbird-email-ai-assistant` 1.0.3 (`f1c70e3`). Save your provider again after upgrading to grant host access. Custom retains Chat Completions support. Automatic processing requires HTTPS or loopback HTTP. Redirects are blocked.
+Compared with `mcjkrs/thunderbird-email-ai-assistant` 1.0.3 (`f1c70e3`). Custom retains Chat Completions support. Automatic processing requires HTTPS or loopback HTTP. Redirects are blocked.
 
-Incoming tagging defaults to off. Verify the saved endpoint and model, select accounts and save. Eligible new messages send headers, text and attachment names to that service and may incur charges. Messages are never moved automatically. Re-enable after changing the destination, key or model. Stopping cannot recall requests already sent. After a key change, existing jobs stop at the next permission check and discard pending results even if the same model is immediately re-enabled. Accounts marked as unable to sync tags are skipped until reset.
+When upgrading from the public 0.0.28 or 0.0.29 release, the development build keeps your settings and clears the old all-sites permissions. Review the address in **Providers** and save again. Thunderbird asks for access to the configured scheme and host the first time you save, test the connection or fetch models without that grant. Declining leaves your saved settings intact and sends no request. If the old permissions could not be cleared, close and reopen settings to retry.
+
+Incoming tagging defaults to off. Verify the saved endpoint and model, select accounts and save. Eligible new messages send headers, text and attachment names to that service and may incur charges. Messages are never moved automatically. The incoming mail page explains why an account is paused. Resetting the skip list can resume processing for previously enabled accounts. To keep an account off, clear its checkbox and save first, or stop automatic tagging for all accounts.
+
+Re-enable tagging after changing the destination (including its port), key or model. Stopping tagging or revoking host access discards pending results even if you immediately restore the same settings. Requests already sent cannot be recalled. New mail events can run immediately after re-enabling. Mail received while tagging was off is not automatically reprocessed.
 
 Add classic rules in Custom tags. Existing names and keys take precedence. Tagged indicates a recognized boolean result. SPF, DKIM and scam warnings are model suggestions only. Check the server's authentication results independently. Manual review, filing, summaries and translation remain available.
+
+**Fetch Models** and **Test Connection** each time out after 20 seconds. The connection test sends a short `ping` and may use provider credits. After connecting, use a synthetic email to check classification, summaries and translation. The development build discards replies marked as refused or incomplete. The original summary stays available if translation fails.
 
 ## Tribute
 
@@ -30,7 +36,37 @@ This project is a ground-up rewrite built on the ideas of [mcjkrs/thunderbird-em
 | **Batch panel** | Toolbar button | Select messages → AI analysis → review/adjust suggested tags per message → apply |
 | **AI summary** | Message toolbar button | Popup with summary, sender and suggested tags (one-click apply) |
 
-Batch processing supports three action modes: **tag only / tag + move / move only**. Failures are skipped and retried at the end (attempts configurable); persistent failures get a "Processing Failed" marker tag.
+In the development build, opening a message summary requests a summary from the saved service. If you have tag rules, a second request asks for suggestions. Selecting **Translate** sends the body again. Each request uses up to the first 24,000 characters of the message body and marks longer text as truncated. Click a suggestion to apply it. **Copy summary** copies only the summary.
+
+Changing the provider, address, model or API key, or revoking host access, stops further requests from that window. Data already sent cannot be recalled. Check your settings before retrying. To translate after a change, reopen the summary. Switching the interface language keeps unsaved provider edits and leaves the current summary intact. The next translation uses the new language.
+
+**Diagnose** copies tag names, keys, mappings and failure counts by account number. Review the text before sharing it. Tag exports also contain prompts and folder settings. Resetting the list of skipped accounts clears learned skips and failure counts. Built-in account rules still apply.
+
+Batch processing supports **tag only / tag + move / move only**. Eligible operations are retried at the end of the batch up to the configured limit. The development build skips the "Processing Failed" tag when tagging fails, existing tags cannot be read or tagging is paused for the account.
+
+**IMAP tag checks are local.** Thunderbird may show tags even when the server rejects them or discards them later. After reconnecting, check the server or a second client. If tags keep disappearing, consider **Move only** for batches and disable incoming tagging for that account.
+
+After you confirm a batch, the assistant preserves existing tags and reads the results back. It counts a failure against the IMAP account where the write took place only if a newly requested tag is still missing after repeated checks of the same message and the tag definition is valid. Each message counts at most once per batch, after retries. Three accumulated failures pause tagging in subsequent batches and incoming processing. Connection errors, cancellations and tags lost only after reconnecting do not by themselves trigger a pause.
+
+Built-in rules for QQ Mail and Gmail check the first identity’s email address, falling back to the account name. For excluded or paused accounts, **Tag only** reports a failure. **Tag + move** still files the message if there is a destination. If the move succeeds but tag repair fails, both the moved and failed counts increase by one. **Check the destination folder and apply tags there if needed. Avoid moving the message again.**
+
+In the development build, each window's panel reads the selection from the mail tab that opened it. If that tab closes, click the toolbar button in the mail tab you want to use. Only the originating panel offers **Retry** after an analysis error. It uses the original action and the current selection in that tab.
+
+Windows share one review. If someone edits it in another window, an outdated confirmation or discard is rejected. Check the latest tags, destinations and action before confirming again. Removing every suggestion for a message leaves it in place with its original tags. It counts as a failure without retries or a failure tag. Other messages proceed normally.
+
+In the development build, a message already in its target folder counts as processed and adds nothing to the move count. If the source folder forbids deletion or Thunderbird cannot confirm deletion rights, the assistant skips the move and reports a failure to avoid creating a copy. Tags already applied stay in place. No failure tag is added.
+
+**Check both folders after moving mail from an IMAP account to another account.** The original may remain after the destination accepts a copy, even if Thunderbird reports completion. The assistant submits the move once per reviewed message and marks it for review. It leaves the processed and moved counts unchanged and skips tag repair and the failure tag. After completion or cancellation, **Needs review** includes both failures and unconfirmed moves. The warning lists the review row numbers for unconfirmed moves.
+
+Thunderbird itself may resend an upload if it loses the reply, leaving multiple copies. When uploading from a local folder to IMAP, the assistant also stops and asks you to check both folders if the request fails or times out. **Sync both folders and check the original, the number of copies and their tags before retrying.**
+
+After a timeout within one account, the assistant checks the source and destination folders without resending the move command in that batch. Unconfirmed moves within the same account count as failures and skip the failure tag.
+
+Some servers drop classification tags during a move. The assistant briefly retries an empty destination lookup while Thunderbird indexes new mail. Before confirming a timed-out move or restoring missing tags, it compares the Message-ID, size and other headers. Thunderbird may fetch the whole message from the mail server for this check. The check makes no model requests. A pre-existing copy, several reviewed messages with the same Message-ID going to the same folder, or conflicting results prevent confirmation and tag repair by Message-ID. The panel lists a separate count for confirmed moves whose destination tags could not be checked. Wait for the folder to sync, then check and restore any missing tags manually.
+
+Cancellation stops further writes. Tag updates and moves already sent may still complete. Cancelling during application counts unfinished messages as failures, so check their tags and location before retrying.
+
+On the development branch, tag sync reuses existing names and tries `_ai`, `_ai2` and so on when another tag owns a key. After a language change, the next sync keeps the same “Processing Failed” key for old and new messages. It preserves the color and order, and only renames a tag it manages when the translated name is free.
 
 ### Filing
 
@@ -55,8 +91,8 @@ For debugging only, use **Debug Add-ons → Load Temporary Add-on…** with a ZI
 
 ## Quick start
 
-1. Open the add-on options, pick a provider (local Ollama needs no config; cloud providers need an API key)
-2. Custom provider: enter your gateway URL, hit **Fetch Models**, then **Test Connection**
+1. Choose a provider in the add-on options and verify its address. Enter an API key for cloud providers or if your Custom gateway requires one. For local Ollama, start the service and install a model first.
+2. Select **Fetch Models**, then choose or type the name of an available text model. Select **Test Connection** and save your settings once the test succeeds.
 3. For filing: bind target folders to your tags in "Custom Tags" (auto folder by default)
 4. Select messages in the list → toolbar button → choose the action mode → Start → Confirm → Apply
 
@@ -103,7 +139,7 @@ Update the manifest, package and lockfile root versions together and add localiz
 
 ## Batch moves and privacy
 
-A timed-out move may still finish on the server. The remaining retries check for delivery without sending the same move again. If the source disappears, the destination must contain a single match for its Message-ID before the extension counts the move as successful. Check the destination before manually retrying an unconfirmed move.
+A timed-out move may still finish on the server. Within the same account, the remaining retries check for delivery without sending the same move again. If the source disappears, the destination must contain a single match for its Message-ID before the extension counts the move as successful. Check both folders before manually retrying an unconfirmed move.
 
 Confirmation reuses the original destination, including automatic folders and move-only fallback for accounts without tag support. Cancelling cannot undo a move already sent to the server. It stops the extension from starting another tag update at the destination.
 
