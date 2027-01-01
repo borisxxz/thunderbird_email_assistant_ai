@@ -9,6 +9,9 @@
     "type": "git",
     "url": "https://github.com/borisxxz/thunderbird_email_assistant_ai.git"
   },
+  "engines": {
+    "node": "^22.13.0 || >=24"
+  },
   "scripts": {
     "test": "node --test test/*.test.mjs",
     "build": "webpack && web-ext build --overwrite-dest --ignore-files \"AGENTS.md\" \"项目交接.md\" \"src/\" \"node_modules/\" \"package.json\" \"package-lock.json\" \"webpack.config.js\" \"build.bash\" \"doc/\" \"scripts/\" \"test/\" \"updates-cnb.json\"",
@@ -16,11 +19,23 @@
     "package": "web-ext build --overwrite-dest --ignore-files \"AGENTS.md\" \"项目交接.md\" \"src/\" \"node_modules/\" \"package.json\" \"package-lock.json\" \"webpack.config.js\" \"build.bash\" \"doc/\" \"scripts/\" \"test/\" \"updates-cnb.json\""
   },
   "devDependencies": {
-    "web-ext": "^8.8.0",
+    "domutils": "file:./scripts/domutils-compat",
+    "web-ext": "^10.10.0",
     "webpack": "^5.99.9",
     "webpack-cli": "^6.0.1"
   },
   "dependencies": {
     "html-to-text": "^9.0.5"
+  },
+  "overrides": {
+    "html-to-text": {
+      "domutils": "4.1.2"
+    },
+    "domutils@3": "$domutils",
+    "css-what": "8.1.0",
+    "parse5": "8.1.1",
+    "multimatch": {
+      "minimatch": "11.0.33"
+    }
   }
 }

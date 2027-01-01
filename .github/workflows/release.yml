@@ -15,7 +15,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 24
 
       - name: Install dependencies
         run: npm ci
@@ -24,14 +24,14 @@ jobs:
         run: npm test
 
       - name: Build bundles
-        run: npx webpack
+        run: npm run bundle
 
       - name: Lint
-        continue-on-error: true  # newer web-ext treats Thunderbird-only permissions as errors
-        run: npx web-ext lint --ignore-files "src/" "node_modules/" "package.json" "package-lock.json" "webpack.config.js" "build.bash" "doc/" "scripts/" "test/" "updates-cnb.json"
+        continue-on-error: true  # The Firefox linter flags our self-hosted update URL.
+        run: ./node_modules/.bin/web-ext lint --ignore-files "src/" "node_modules/" "package.json" "package-lock.json" "webpack.config.js" "build.bash" "doc/" "scripts/" "test/" "updates-cnb.json"
 
       - name: Package zip
-        run: npx web-ext build --ignore-files "src/" "node_modules/" "package.json" "package-lock.json" "webpack.config.js" "build.bash" "doc/" "scripts/" "test/" "updates-cnb.json"
+        run: npm run package
 
       - name: Check annotated tags and fast-forward protection offline
         run: |
@@ -61,7 +61,7 @@ jobs:
 
           sed -i "s|https://github.com/${REPO}/releases/latest/download/updates.json|https://cnb.cool/${CNB_REPO}/-/git/raw/main/updates-cnb.json|" ../manifest.json
           cd ..
-          npx web-ext build --overwrite-dest --ignore-files "src/" "node_modules/" "package.json" "package-lock.json" "webpack.config.js" "build.bash" "doc/" "scripts/" "test/" "updates-cnb.json"
+          npm run package
           cd web-ext-artifacts
           cp "$ZIP" "email_assistant-${VER}-cnb.xpi"
           # Restore the GitHub-flavored zip so GitHub Release's .zip keeps the GitHub update_url.

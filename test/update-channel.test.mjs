@@ -44,8 +44,19 @@ test('both release recipes keep the expected update feed and filename', () => {
   assert.ok(github.includes('/releases/download/${TAG}/' + base + '-${VER}-github.xpi'));
   for (const recipe of [github, cnbRecipe]) {
     assert.ok(recipe.includes(base + '-${VER}-cnb.xpi'));
-    assert.ok(recipe.includes('"test/"'));
-    assert.ok(recipe.includes('"updates-cnb.json"'));
+  }
+});
+
+test('both build services package each channel with the installed tools', () => {
+  const { scripts } = JSON.parse(read('package.json'));
+  assert.match(scripts.package, /^web-ext build\b/);
+  for (const file of ['AGENTS.md', '项目交接.md', 'src/', 'node_modules/', 'test/', 'scripts/', 'updates-cnb.json']) {
+    assert.ok(scripts.package.includes('"' + file + '"'), 'missing package exclusion for ' + file);
+  }
+  for (const file of ['.github/workflows/release.yml', '.cnb.yml']) {
+    const recipe = read(file);
+    assert.equal(recipe.match(/\bnpm run package\b/g)?.length, 2);
+    assert.doesNotMatch(recipe, /\bnpx\b[^\n]*\bweb-ext\b/);
   }
 });
 
