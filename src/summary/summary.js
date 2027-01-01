@@ -1,9 +1,10 @@
 import { DEFAULTS, SYSTEM_PROMPT_TRANSLATE, providerSettings } from '../core/config.js';
+import { accessFor } from '../core/automation.js';
 import { findEmailParts } from '../core/analysis.js';
 import { tagsFromAnalysis } from '../core/processor.js';
-import { buildSummaryPrompt } from '../core/summary.js';
+import { buildSummaryPrompt, summaryBody } from '../core/summary.js';
 import { PROVIDER_ENGINES } from '../providers/index.js';
-import { getLanguage, t } from '../core/i18n.js';
+import { getLanguage, LANGUAGES, t } from '../core/i18n.js';
 import { icons } from '../ui/icons.js';
 
 const $ = (id) => document.getElementById(id);
@@ -13,7 +14,68 @@ let summaryText = '';
 let analysis = null;
 let customTags = [];
 let emailBody = '';
-let cachedSettings = null;
+let session = null;
+let copyTimer;
+let currentLang = 'en';
+
+// A window may outlive a change of gateway, model or credentials. A change
+// followed by a restore must also invalidate this window's pending requests.
+messenger.storage.onChanged?.addListener((changes, area) => {
+  if (area !== 'local') return;
+  const language = changes.language?.newValue;
+  if (language && LANGUAGES.some(item => item.code === language)) {
+    // Update controls and the language of future requests. Never re-send
+    // the message just because the UI language changed.
+    currentLang = language;
+    applyTexts();
+  }
+  if (!session) return;
+  for (const field of session.fields) {
+    if (Object.hasOwn(changes, field) && changes[field].newValue !== session.settings[field]) {
+      session.controller.abort();
+      return;
+    }
+  }
+});
+messenger.permissions?.onRemoved?.addListener(({ origins }) => {
+  if (session && origins?.includes(session.origin)) session.controller.abort();
+});
+
+async function readSession() {
+  // Read only the active provider's credentials, and verify that the two
+  // storage reads still refer to the same provider.
+  const { provider } = await messenger.storage.local.get({ provider: DEFAULTS.provider });
+  if (!Object.hasOwn(PROVIDER_ENGINES, provider)) throw new Error(t('summaryErrorHint'));
+  const { apiKey, baseUrl, model, meta } = providerSettings(provider);
+  const fields = ['provider', baseUrl, model, apiKey];
+  const defaults = Object.fromEntries(fields.map(key => [key, DEFAULTS[key]]));
+  const settings = await messenger.storage.local.get({
+    ...defaults, temperature: DEFAULTS.temperature, maxTokens: DEFAULTS.maxTokens, customTags: DEFAULTS.customTags
+  });
+  if (provider !== settings.provider) throw new Error(t('summaryChanged'));
+  const access = accessFor(settings[baseUrl]);
+  if (!access) throw new Error(t('baseUrlInvalid'));
+  if (!settings[model]?.trim()) throw new Error(t('modelRequired'));
+  if (meta.needsApiKey && !settings[apiKey]?.trim()) throw new Error(t('apiKeyRequired'));
+
+  const controller = new AbortController();
+  const { signal } = controller;
+  const canSend = async () => {
+    if (signal.aborted) return false;
+    const saved = await messenger.storage.local.get(defaults);
+    if (fields.some(key => saved[key] !== settings[key])) controller.abort();
+    return !signal.aborted;
+  };
+  return {
+    settings, fields, controller, origin: access.origins[0], engine: PROVIDER_ENGINES[provider],
+    async check() {
+      if (!await canSend()) throw new Error(t('summaryChanged'));
+    },
+    request(timeoutMs) {
+      return { ...settings, requestGuard: { canSend, signal, timeoutMs } };
+    }
+  };
+}
 
 function applyTexts() {
   document.documentElement.lang = currentLang === 'zh-CN' ? 'zh-CN' : 'en';
@@ -22,11 +84,10 @@ function applyTexts() {
   $('sum-from-label').textContent = t('from') + ':';
   $('sum-loading-hint').textContent = t('summaryLoadingHint');
   $('sum-error-title').textContent = t('summaryFailedTitle');
-  $('sum-error-hint').textContent = t('summaryErrorHint');
   $('sum-retry').textContent = t('retry');
   $('sum-settings').textContent = t('openSettings');
   $('sum-tags-title').textContent = t('suggestedTags');
-  $('sum-copy-label').textContent = t('copySummary');
+  if (!copyTimer) $('sum-copy-label').textContent = t('copySummary');
   $('sum-translate').textContent = t('translateBtn');
   $('sum-close').setAttribute('aria-label', t('close'));
 }
@@ -35,6 +96,7 @@ function setPhase(phase) {
   $('sum-body').dataset.phase = phase;
   $('sum-body').setAttribute('aria-busy', String(phase === 'loading'));
   $('sum-copy').disabled = phase !== 'success';
+  $('sum-retry').disabled = phase !== 'error';
 }
 
 function parseFromHeader(value) {
@@ -42,6 +104,13 @@ function parseFromHeader(value) {
   const match = value.match(/^\s*"?([^"<]*)"?\s*<([^>]+)>\s*$/);
   if (match) return { name: match[1].trim(), addr: match[2].trim() };
   return { name: '', addr: value.trim() };
+}
+
+function showHeader(subject, from) {
+  $('sum-subject').textContent = subject || t('summaryNoSubject');
+  const { name, addr } = parseFromHeader(from);
+  $('sum-from-name').textContent = name;
+  $('sum-from-addr').textContent = addr;
 }
 
 function renderChips() {
@@ -138,15 +207,16 @@ function renderSuccess() {
 }
 
 async function doTranslate() {
-  if (!emailBody || !cachedSettings) return;
   const btn = $('sum-translate');
+  if (btn.disabled || !emailBody.trim() || !session) return;
+  const run = session;
   const box = $('sum-translation');
   const text = $('sum-translation-text');
   box.hidden = false;
   text.textContent = t('translating');
   btn.disabled = true;
   try {
-    const engine = PROVIDER_ENGINES[cachedSettings.provider];
+    await run.check();
     const langName = currentLang === 'zh-CN' ? 'Simplified Chinese (简体中文)' : 'English';
     const prompt = [
       `Translate the following email into ${langName}.`,
@@ -154,114 +224,92 @@ async function doTranslate() {
       'Preserve paragraph breaks.',
       '',
       '--- EMAIL START ---',
-      emailBody.length > 24000 ? emailBody.substring(0, 24000) + '\n…[truncated]' : emailBody,
+      emailBody,
       '--- EMAIL END ---'
     ].join('\n');
-    const result = await withTimeout(engine.summarize(cachedSettings, prompt, SYSTEM_PROMPT_TRANSLATE), 120000);
-    if (!result) throw new Error('empty translation');
+    const result = await run.engine.summarize(run.request(120000), prompt, SYSTEM_PROMPT_TRANSLATE);
+    await run.check();
+    if (typeof result !== 'string' || !result.trim()) throw new Error(t('translationEmpty'));
     text.textContent = result;
   } catch (err) {
-    console.error('Email Assistant: translation failed:', err);
-    text.textContent = `${t('translateFailed')} — ${String(err.message || err)}`;
+    text.textContent = run.controller.signal.aborted ? t('translationChanged')
+      : `${t('translateFailed')} — ${String(err.message || err)}`;
   } finally {
     btn.disabled = false;
   }
 }
 
-function withTimeout(promise, ms) {
-  let timer = null;
-  return Promise.race([
-    Promise.resolve(promise).finally(() => { if (timer) clearTimeout(timer); }),
-    new Promise((_, reject) => {
-      timer = setTimeout(() => reject(new Error('timeout')), ms);
-    })
-  ]);
-}
-
-async function runSummary(preloadedFull = null) {
+async function runSummary() {
   setPhase('loading');
-  $('sum-copy').classList.remove('is-copied');
+  session?.controller.abort();
+  session = null;
 
   try {
-    // Fetch only the keys this window needs. Reading DEFAULTS would pull every
-    // provider's plaintext API key into this page context.
-    const { provider } = await messenger.storage.local.get({ provider: DEFAULTS.provider });
-    const fields = providerSettings(provider);
-    const defaults = {
-      provider,
-      temperature: DEFAULTS.temperature,
-      maxTokens: DEFAULTS.maxTokens,
-      customTags: DEFAULTS.customTags,
-      [fields.apiKey]: DEFAULTS[fields.apiKey],
-      [fields.baseUrl]: DEFAULTS[fields.baseUrl],
-      [fields.model]: DEFAULTS[fields.model]
-    };
-    const settings = await messenger.storage.local.get(defaults);
-    ({ customTags } = settings);
-    const engine = PROVIDER_ENGINES[settings.provider];
-    if (!engine) throw new Error(`No engine for provider: ${settings.provider}`);
-
-    const full = preloadedFull || await messenger.messages.getFull(Number(messageId));
+    session = await readSession();
+    const { engine, settings } = session;
+    const full = await messenger.messages.getFull(Number(messageId));
+    showHeader(full.headers.subject?.[0], full.headers.from?.[0]);
     const { body, attachments } = findEmailParts(full.parts);
-    const structured = { headers: full.headers, body, attachments };
-    emailBody = body;
-    cachedSettings = settings;
-
+    emailBody = summaryBody(body);
+    customTags = settings.customTags;
     const langName = currentLang === 'zh-CN' ? 'Chinese (中文)' : 'English';
     const prompt = buildSummaryPrompt(full.headers, body, attachments, langName);
-
-    const summary = await withTimeout(engine.summarize(settings, prompt), 60000);
-    if (typeof summary !== 'string' || !summary.trim()) throw new Error(t('summaryErrorHint'));
-    const analysisResult = await withTimeout(
-      engine.analyze(settings, structured, settings.customTags).catch(() => null), 15000
-    ).catch(() => null);
-
+    await session.check();
+    const summary = await engine.summarize(session.request(60000), prompt);
+    await session.check();
+    if (typeof summary !== 'string' || !summary.trim()) throw new Error(t('summaryEmpty'));
+    const structured = { headers: full.headers, body: emailBody, attachments };
+    analysis = customTags.length
+      ? await engine.analyze(session.request(15000), structured, customTags).catch(() => null)
+      : null;
+    await session.check();
     summaryText = summary;
-    analysis = analysisResult;
     renderSuccess();
   } catch (err) {
-    console.error('Email Assistant: summary failed:', err);
-    $('sum-error-hint').textContent = `${t('summaryErrorHint')} — ${String(err.message || err)}`;
+    // Let the user identify the message before retrying an incomplete setup,
+    // without loading the body just to show the error.
+    if (!session) {
+      const header = await messenger.messages.get(Number(messageId)).catch(() => null);
+      if (header) showHeader(header.subject, header.author);
+    }
+    $('sum-error-hint').textContent = session?.controller.signal.aborted ? t('summaryChanged')
+      : String(err.message || err) || t('summaryErrorHint');
     setPhase('error');
   }
 }
-
-let currentLang = 'en';
 
 document.addEventListener('DOMContentLoaded', async () => {
   currentLang = await getLanguage();
   applyTexts();
 
-  let initialFull = null;
-  try {
-    initialFull = await messenger.messages.getFull(Number(messageId));
-    $('sum-subject').textContent = (initialFull.headers.subject && initialFull.headers.subject[0]) || '(no subject)';
-    const { name, addr } = parseFromHeader(initialFull.headers.from && initialFull.headers.from[0]);
-    $('sum-from-name').textContent = name;
-    $('sum-from-addr').textContent = addr;
-  } catch {
-    $('sum-subject').textContent = '';
-  }
-
-  runSummary(initialFull);
+  await runSummary();
 });
 
-$('sum-retry').addEventListener('click', () => runSummary());
+$('sum-retry').addEventListener('click', () => {
+  if (!$('sum-retry').disabled) return runSummary();
+});
 $('sum-translate').addEventListener('click', doTranslate);
 $('sum-settings').addEventListener('click', () => messenger.runtime.openOptionsPage());
 $('sum-close').addEventListener('click', () => window.close());
 
 $('sum-copy').addEventListener('click', async () => {
-  if (!summaryText) return;
+  const btn = $('sum-copy');
+  if (!summaryText || btn.disabled) return;
+  btn.disabled = true;
+  clearTimeout(copyTimer);
   try {
     await navigator.clipboard.writeText(summaryText);
-    $('sum-copy').classList.add('is-copied');
+    btn.classList.add('is-copied');
     $('sum-copy-label').textContent = t('copied');
-    setTimeout(() => {
-      $('sum-copy').classList.remove('is-copied');
+  } catch {
+    btn.classList.remove('is-copied');
+    $('sum-copy-label').textContent = t('summaryCopyFailed');
+  } finally {
+    btn.disabled = false;
+    copyTimer = setTimeout(() => {
+      copyTimer = null;
+      btn.classList.remove('is-copied');
       $('sum-copy-label').textContent = t('copySummary');
-    }, 1500);
-  } catch (err) {
-    console.error('Clipboard write failed:', err);
+    }, 2000);
   }
 });

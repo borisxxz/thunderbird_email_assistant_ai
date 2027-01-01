@@ -4,12 +4,15 @@ import { PROVIDER_ENGINES } from '../providers/index.js';
 
 const SUMMARY_BODY_CHAR_LIMIT = 24000;
 
+export function summaryBody(body) {
+  return body.length > SUMMARY_BODY_CHAR_LIMIT
+    ? body.substring(0, SUMMARY_BODY_CHAR_LIMIT) + '\n…[truncated]'
+    : body;
+}
+
 export function buildSummaryPrompt(headers, body, attachments, languageName) {
   const subject = (headers.subject && headers.subject[0]) || '';
   const from = (headers.from && headers.from[0]) || '';
-  const trimmedBody = body.length > SUMMARY_BODY_CHAR_LIMIT
-    ? body.substring(0, SUMMARY_BODY_CHAR_LIMIT) + '\n…[truncated]'
-    : body;
 
   return [
     `Please summarize the following email in ${languageName}.`,
@@ -19,7 +22,7 @@ export function buildSummaryPrompt(headers, body, attachments, languageName) {
     'Attachments: ' + (attachments.length ? attachments.map(a => a.name).join(', ') : 'none'),
     '',
     '--- Email body ---',
-    trimmedBody
+    summaryBody(body)
   ].join('\n');
 }
 
