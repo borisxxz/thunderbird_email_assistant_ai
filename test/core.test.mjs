@@ -66,6 +66,61 @@ test('findEmailParts merges multiple inline parts, skips missing body, and colle
   assert.match(htmlRes.body, /Hello world/i);
 });
 
+test('HTML mail keeps entity text, line breaks and link targets without attachment content', () => {
+  const result = findEmailParts([{
+    contentType: 'multipart/mixed',
+    parts: [
+      {
+        contentType: 'multipart/alternative',
+        parts: [
+          { contentType: 'text/plain', body: 'plain fallback' },
+          {
+            contentType: 'text/html',
+            body: '<html><head><title>hidden</title></head><body>' +
+              '<p>收据&nbsp;A &amp; B &lt;7&gt; &#x1f4e7;</p>' +
+              '<p>核对 <a href="https://example.invalid/pay?a=1&amp;b=2">订单</a><br>明天</p>' +
+              '</body></html>',
+          },
+        ],
+      },
+      {
+        contentType: 'text/html', name: '报告.html', size: 42,
+        isAttachment: true, body: '<p>private attachment</p>',
+      },
+    ],
+  }]);
+
+  assert.equal(result.body, '收据\u00a0A & B <7> 📧\n\n核对 订单 [https://example.invalid/pay?a=1&b=2]\n明天');
+  assert.deepEqual(result.attachments, [{ name: '报告.html', mimeType: 'text/html', size: 42 }]);
+  const prompt = buildPrompt({ headers: {}, ...result }, [], 'openai');
+  assert.ok(prompt.includes(result.body));
+  assert.ok(prompt.includes('报告.html'));
+  assert.doesNotMatch(prompt, /private attachment|plain fallback/);
+});
+
+test('HTML conversion preserves quoted lines and wraps long paragraphs at 130 columns', () => {
+  const text = Array(29).fill('price').join(' ');
+  const result = findEmailParts([
+    { contentType: 'text/html', body: '<blockquote>From Zoë<br>第二行</blockquote>' },
+    { contentType: 'text/html', body: '<p>' + text + '</p>' },
+  ]);
+  const first = Array(21).fill('price').join(' ');
+  const second = Array(8).fill('price').join(' ');
+  assert.equal(result.body, '> From Zoë\n> 第二行\n\n' + first + '\n' + second);
+});
+
+test('an HTML attachment cannot replace a plain message body', () => {
+  const result = findEmailParts([
+    { contentType: 'text/plain', body: 'plain & intact' },
+    { contentType: 'text/html', body: '' },
+    { contentType: 'text/html', isAttachment: true, name: 'note.html', size: 9, body: '<b>Hi</b>' },
+  ]);
+  assert.deepEqual(result, {
+    body: 'plain & intact',
+    attachments: [{ name: 'note.html', mimeType: 'text/html', size: 9 }],
+  });
+});
+
 test('buildPrompt preserves $-patterns, avoids expanding tag placeholders, and trims for Ollama budget', () => {
   const tags = [{ key: 'is_bill', prompt: 'Inspect {body} for $& prices' }];
   const prompt = buildPrompt(
