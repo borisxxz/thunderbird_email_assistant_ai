@@ -1,6 +1,4 @@
-// Version tracking: detect an upgrade at startup and show the release notes
-// exactly once per new version. A fresh install stores the current version
-// without showing anything; only a real version increase triggers the window.
+// Show the welcome notes once on first use, then only on a version increase.
 function parts(version) {
   return String(version || '').split('.').map(n => parseInt(n, 10) || 0);
 }
@@ -19,6 +17,7 @@ export function isNewerVersion(a, b) {
 export async function initVersionTracking() {
   const current = messenger.runtime.getManifest().version;
   const { lastSeenVersion } = await messenger.storage.local.get({ lastSeenVersion: null });
+  if (lastSeenVersion === current) return null;
   // Persist first so a crash while the window opens cannot loop the popup.
   await messenger.storage.local.set({ lastSeenVersion: current });
   if (!lastSeenVersion) {
