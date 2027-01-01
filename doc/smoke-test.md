@@ -14,6 +14,27 @@
 
 ## 开发版回归（尚未包含在 0.0.29 中）
 
+### 2027-01-01 构建依赖与 HTML 正文转换
+
+建议使用 [Node.js 24 LTS](https://nodejs.org/en/about/previous-releases) 复测。构建工具支持 `^22.13.0 || >=24`。CNB 和 GitHub 都用 Node 24，运行 `npm ci` 后由 `npm run bundle`、`npm run package` 调用项目安装的工具。保留 `scripts/domutils-compat/`，安装开发依赖时需要该目录。
+
+```bash
+npm ci --engine-strict
+npm ls --all
+npm audit --omit=dev --registry=https://registry.npmjs.org/
+npm audit --include=dev --registry=https://registry.npmjs.org/
+npm test
+npm run build
+```
+
+从 `263def6` 的锁文件复测，完整审计报告 25 项，其中 4 项严重。仅生产依赖报告 3 项高危。只在原版本范围内更新后仍有 20 项。升级到 [web-ext 10.10.0](https://github.com/mozilla/web-ext/releases/tag/10.10.0)，保留 `html-to-text` 9.0.5 和 webpack 5.111.1 后，配合锁文件和 [npm overrides](https://docs.npmjs.com/cli/v11/configuring-npm/package-json/#overrides) 调整间接依赖，**完整审计和生产审计均为 0**。审计结果随公告和锁文件变化。安装时仍会提示开发依赖 `eslint` 和 `whatwg-encoding` 已弃用。
+
+生产依赖 `html-to-text → htmlparser2` 解析到 `domutils` 4.1.2，webpack 的五个入口均未打入该模块。相关公告见 [removeSubsets](https://github.com/advisories/GHSA-42h4-gpjh-8xhf) 和 [getFeed](https://github.com/advisories/GHSA-67qx-9g9r-35qr)。直接让 Cheerio 的选择器使用新版会导致 `web-ext lint` 在 `isTag` 处退出。开发依赖中的[兼容模块](../scripts/domutils-compat/index.js)从 `domhandler` 补回类型判断，其余函数由同版本的 `domutils` 提供。上游支持新版后，复查`domutils@3` 的覆盖规则、本地开发依赖和兼容模块能否一起移除。单独复核 `html-to-text` 的覆盖规则，确保生产审计仍通过。用 `node --test test/build-tools.test.mjs` 确认检查器仍能识别示例 HTML 的内联脚本。
+
+Windows x64 上的 Node 22.13.0、22.24.0、24.6.0、24.24.0 和 WSL Ubuntu 22.04 上的 Node 24.24.0 各通过 331 项测试。77 组合成邮件的正文及附件信息和 154 份提示词与原版一致。开发包通过权限检查，包内 26 个文件与原实测包逐字节相同。在 Linux 离线执行工作流中的打包命令，两个渠道的包只有清单中的更新地址不同。通用 Firefox 检查器仍报告自托管更新地址错误、8 项 Thunderbird 权限警告，另提示缺少数据收集声明。
+
+Windows x64 的 Thunderbird 153.9.0 ESR 和 162.0 英文版使用全新配置，各安装一次并重启一次。仅预先授权回环主机。两封合成邮件都含不同的纯文本和 HTML 正文。每版仅向本机模拟 Ollama 发送一次请求，包含选中邮件转换后的实体、链接和引用。确认前未移动，确认后只移动选中邮件，重启后批次记录、原标签和新标签都保留。本轮未连接真实邮箱或外部模型。
+
 ### 2027-01-01 同账户 IMAP 移动回复丢失
 
 **复现方法。** Windows x64 上使用 Thunderbird 153.9.0 ESR 英文版和 162.0 中文版。每组从文件安装到新配置，使用随机口令、合成邮件、仅监听 `127.0.0.1` 的 IMAP 和模拟 Custom 服务。只在测试配置中预先授予回环主机权限。自动打标关闭。源邮件有手工标签，目标文件夹已有一封不同 Message-ID 的对照邮件。通过扩展接口分析，在实际审核面板确认或取消。
