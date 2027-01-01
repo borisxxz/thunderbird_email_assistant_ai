@@ -42,12 +42,7 @@ export const PROVIDERS = {
     defaultBaseUrl: "http://localhost:11434",
     defaultModel: "gemma3:27b",
     endpointSuffix: "api/generate",
-    needsApiKey: false,
-    privacyNote: null,
-    extraHelp: {
-      title: "Ollama Setup",
-      body: "Ollama runs open-source LLMs locally. Install it from ollama.com, then start the server so Thunderbird can reach it. To connect on a custom host/port, set the Base URL accordingly (e.g. http://192.168.1.10:11434)."
-    }
+    needsApiKey: false
   },
   openai: {
     label: "OpenAI",
@@ -55,8 +50,7 @@ export const PROVIDERS = {
     defaultBaseUrl: "https://api.openai.com/v1",
     defaultModel: "gpt-6-astra",
     endpointSuffix: "responses",
-    needsApiKey: true,
-    privacyNote: "By using OpenAI, the content of your emails will be sent to and processed by a third-party service (openai.com). This includes potentially sensitive data."
+    needsApiKey: true
   },
   gemini: {
     label: "Google Gemini",
@@ -64,8 +58,7 @@ export const PROVIDERS = {
     defaultBaseUrl: "https://generativelanguage.googleapis.com/v1beta",
     defaultModel: "gemini-1.5-flash-latest",
     endpointSuffix: "models/{model}:generateContent",
-    needsApiKey: true,
-    privacyNote: "By using Google Gemini, the content of your emails will be sent to and processed by a third-party service (Google). This includes potentially sensitive data."
+    needsApiKey: true
   },
   claude: {
     label: "Anthropic Claude",
@@ -73,8 +66,7 @@ export const PROVIDERS = {
     defaultBaseUrl: "https://api.anthropic.com",
     defaultModel: "claude-sonnet-4-0",
     endpointSuffix: "v1/messages",
-    needsApiKey: true,
-    privacyNote: "By using Anthropic Claude, the content of your emails will be sent to and processed by a third-party service (anthropic.com). This includes potentially sensitive data."
+    needsApiKey: true
   },
   mistral: {
     label: "Mistral",
@@ -82,8 +74,7 @@ export const PROVIDERS = {
     defaultBaseUrl: "https://api.mistral.ai/v1",
     defaultModel: "mistral-large-latest",
     endpointSuffix: "chat/completions",
-    needsApiKey: true,
-    privacyNote: "By using Mistral, the content of your emails will be sent to and processed by a third-party service (Mistral AI). This includes potentially sensitive data. Mistral is EU-based, which may help with GDPR compliance."
+    needsApiKey: true
   },
   deepseek: {
     label: "DeepSeek",
@@ -91,8 +82,7 @@ export const PROVIDERS = {
     defaultBaseUrl: "https://api.deepseek.com",
     defaultModel: "deepseek-chat",
     endpointSuffix: "chat/completions",
-    needsApiKey: true,
-    privacyNote: "By using DeepSeek, the content of your emails will be sent to and processed by a third-party service (deepseek.com). This includes potentially sensitive data."
+    needsApiKey: true
   },
   custom: {
     label: "Custom (OpenAI-compatible)",
@@ -101,8 +91,7 @@ export const PROVIDERS = {
     defaultModel: "",
     endpointSuffix: "chat/completions",
     needsApiKey: false,
-    optionalApiKey: true,
-    privacyNote: "Requests are sent to the address you configure — a local gateway keeps your email content on this machine; a remote one receives it. If the gateway requires an API key, fill it in (optional)."
+    optionalApiKey: true
   }
 };
 

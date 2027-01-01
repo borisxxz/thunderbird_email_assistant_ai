@@ -1,13 +1,28 @@
 import { DEFAULTS, PROVIDERS, providerSettings } from '../core/config.js';
-import { getLanguage, t } from '../core/i18n.js';
+import { batchCheckNote, getLanguage, t } from '../core/i18n.js';
 import { scanSelection } from '../core/selection.js';
 
 const $ = (id) => document.getElementById(id);
-const send = (msg) => messenger.runtime.sendMessage(msg);
 
 let pollTimer = null;
 let selection = [];
 let runningId;
+let retryBatchId;
+let sourceClosed = false;
+const params = new URLSearchParams(location.search);
+const sourceWindow = Number(params.get('win'));
+const sourceTab = params.has('tab') ? Number(params.get('tab')) : null;
+
+async function send(msg) {
+  const status = await messenger.runtime.sendMessage(msg);
+  // Opening or refreshing another panel must not offer Retry for this tab's
+  // selection, or clear the error in the panel that can actually retry it.
+  if (status?.phase === 'error' && status.source?.windowId != null &&
+      (status.source.windowId !== sourceWindow || status.source.tabId !== sourceTab)) {
+    return { phase: 'idle', selectionEmpty: status.selectionEmpty };
+  }
+  return status;
+}
 
 function applyTexts() {
   document.documentElement.lang = currentLang === 'zh-CN' ? 'zh-CN' : 'en';
@@ -47,6 +62,7 @@ function setInlineStatus(kind, text) {
   const dot = document.createElement('span');
   dot.className = 'ea-status__dot';
   node.append(dot, document.createTextNode(text));
+  if (review && (kind === 'warning' || kind === 'danger')) node.scrollIntoView?.({ block: 'nearest' });
 }
 
 function setPhase(phase) {
@@ -69,12 +85,31 @@ function renderSelectionCount() {
   $('idle-title').textContent = t('popupSelected', { count: selection.length });
 }
 
-function renderBatch(status) {
-  if (status.phase === 'reviewing') {
-    startReview(status);
-  } else {
-    inReview = false;
+// Keep the original review numbers even when analysis skipped a row or a
+// retry finished out of order. Collapse adjacent rows for narrow panels.
+function reviewNumbers(rows) {
+  if (!rows?.length) return '';
+  const ranges = [];
+  for (let i = 0; i < rows.length; i++) {
+    const first = rows[i];
+    while (rows[i + 1] === rows[i] + 1) i++;
+    ranges.push(first === rows[i] ? `#${first}` : `#${first}–#${rows[i]}`);
   }
+  return ` (${ranges.join(', ')})`;
+}
+
+function renderBatch(status) {
+  retryBatchId = status.phase === 'error' ? status.batchId : undefined;
+  const checkNote = batchCheckNote(status, reviewNumbers(status.unconfirmedRows));
+  const failLabel = t(status.unconfirmedMoves ? 'checkStat' : 'failStat');
+  const failed = status.fail - (status.unconfirmedMoves || 0);
+  $('popup-body').dataset.checkMoves = String(!!status.unconfirmedMoves);
+  if (status.phase === 'reviewing') return startReview(status);
+  if (review) {
+    closeTagMenu();
+    review = null;
+  }
+  if (status.phase === 'idle') return renderIdleOrEmpty();
   if (status.phase === 'analyzing' || status.phase === 'applying') {
     runningId = status.batchId;
     const label = status.phase === 'applying' ? t('applyingLabel') : t('runningLabel');
@@ -88,33 +123,31 @@ function renderBatch(status) {
     setPhase(status.phase === 'applying' ? 'applying' : 'running');
     setInlineStatus('accent', status.phase === 'applying' ? t('applyingLabel') : t('popupStatusRunning'));
   } else if (status.phase === 'done') {
+    $('ok-label').textContent = t(checkNote ? 'processedStat' : 'okStat');
+    $('fail-label').textContent = failLabel;
     $('ok-num').textContent = status.ok;
-    $('fail-num').textContent = status.fail + (status.analysisFailed || 0);
-  $('done-moved').hidden = !(status.moved || (status.skippedNotes || []).length);
+    $('fail-num').textContent = status.fail;
+    $('done-moved').hidden = !(status.moved || (status.skippedNotes || []).length);
     $('done-moved').textContent = [
       status.moved ? t('movedStat', { count: status.moved }) : '',
-      ...(status.skippedNotes || []).map(n => n.split(' · ').pop())
+      ...new Set((status.skippedNotes || []).map(n => n.split(' · ').pop()))
     ].filter(Boolean).join('\n');
-    if (status.analysisFailed) {
-      status = { ...status, failDetails: [
-        { n: 0, subject: '', reason: t('analysisFailedNote', { count: status.analysisFailed }) },
-        ...(status.failDetails || [])
-      ] };
-      renderFailDetails(status);
-    } else renderFailDetails(status);
+    renderFailDetails(status);
     setPhase('done');
-    const totalFail = status.fail + (status.analysisFailed || 0);
-    setInlineStatus(totalFail > 0 ? 'warning' : 'success',
-      totalFail > 0 ? t('popupStatusPartial', { fail: totalFail }) : t('popupStatusDone'));
+    const done = failed > 0 ? t('popupStatusPartial', { fail: failed })
+      : status.unconfirmedMoves ? '' : t('popupStatusDone');
+    const warn = status.fail > 0 || status.uncheckedDestinations;
+    setInlineStatus(warn ? 'warning' : checkNote ? '' : 'success', [done, checkNote].filter(Boolean).join(' '));
   } else if (status.phase === 'cancelled') {
-    const totalFail = status.fail + (status.analysisFailed || 0);
+    $('ok-label-2').textContent = t(checkNote ? 'processedStat' : 'okStat');
+    $('fail-label-2').textContent = failLabel;
     $('cancelled-ok').textContent = status.ok;
-    $('cancelled-fail').textContent = totalFail;
-    $('cancelled-desc').textContent = `${t('okStat')} ${status.ok} · ${t('failStat')} ${totalFail}`;
+    $('cancelled-fail').textContent = status.fail;
+    $('cancelled-desc').textContent = `${$('ok-label-2').textContent} ${status.ok} · ${t('failStat')} ${failed}`;
     setPhase('cancelled');
-    setInlineStatus('warning', t('popupStatusCancelled'));
+    setInlineStatus('warning', [t('popupStatusCancelled'), checkNote].filter(Boolean).join(' '));
   } else if (status.phase === 'error') {
-    $('error-desc').textContent = `${status.lastError || t('errorHint')} — ${t('errorHint')}`;
+    $('error-desc').textContent = [status.lastError, t('errorHint')].filter(Boolean).join(' — ');
     setPhase('error');
     setInlineStatus('danger', t('popupStatusError'));
   }
@@ -123,6 +156,9 @@ function renderBatch(status) {
 function renderFailDetails(status) {
   const wrap = $('fail-details');
   wrap.innerHTML = '';
+  if (status.analysisFailed) {
+    wrap.appendChild(document.createElement('div')).textContent = t('analysisFailedNote', { count: status.analysisFailed });
+  }
   const details = status.failDetails || [];
   const shown = details.slice(0, 2);
   for (const d of shown) {
@@ -131,8 +167,9 @@ function renderFailDetails(status) {
     line.title = line.textContent;
     wrap.appendChild(line);
   }
-  if (details.length > 2) {
-    wrap.appendChild(document.createElement('div')).textContent = t('failDetailMore', { count: details.length - 2 });
+  if (status.fail > shown.length) {
+    const key = status.unconfirmedMoves ? 'checkDetailMore' : 'failDetailMore';
+    wrap.appendChild(document.createElement('div')).textContent = t(key, { count: status.fail - shown.length });
   }
 }
 
@@ -149,62 +186,88 @@ function renderIdleOrEmpty() {
 }
 
 // ---------- Review（标签确认）视图 ----------
-let reviewData = null;
-let reviewCatalog = {};
-let inReview = false;
-let reviewId;
-let reviewAction;
+let review = null;
 
 function startReview(status) {
-  // 已在确认视图中时不要重建列表，否则会清掉用户正在编辑的标签。
-  if (inReview && reviewData && reviewId === status.batchId) return;
+  const same = review && review.id === status.batchId;
+  const revision = status.reviewRevision ?? 0;
+  // A routine poll must not undo a local edit. A rejected operation returns
+  // the current draft so the user can review it before trying again.
+  if (same && !status.reviewConflict && (review.saving || review.revision >= revision)) return;
   closeTagMenu();
-  reviewId = status.batchId;
-  reviewAction = status.batchAction;
+  review = {
+    id: status.batchId, revision, action: status.batchAction,
+    rows: status.reviewItems.map(item => ({ ...item, tags: [...item.tags] })),
+    catalog: status.catalog, saving: false, submitting: false
+  };
   const actionLabel = { tag: 'actionTagOnly', move: 'actionMoveOnly', tag_move: 'actionTagMove' };
-  $('review-desc').textContent = t(actionLabel[reviewAction]) + ' · ' + t('reviewDesc');
-  reviewData = (status.reviewItems || []).map(item => ({ ...item, tags: [...(item.tags || [])] }));
-  reviewCatalog = status.catalog || {};
-  inReview = true;
+  $('review-desc').textContent = t(actionLabel[review.action]) + ' · ' + t('reviewDesc');
   renderReview();
   setPhase('reviewing');
-  setInlineStatus('accent', t('reviewTitle'));
+  if (same || status.reviewConflict) setInlineStatus('warning', t('reviewChanged'));
+  else setInlineStatus('accent', t('reviewTitle'));
 }
 
-function applyTagCount() {
-  return reviewData ? reviewData.filter(i => !i.failed).length : 0;
+function updateReviewButtons() {
+  const count = review.rows.filter(item => !item.failed).length;
+  const busy = review.saving || review.submitting;
+  const label = { tag: 'reviewApplyCount', move: 'reviewMoveCount', tag_move: 'reviewTagMoveCount' };
+  $('btn-apply').textContent = t(label[review.action], { count });
+  $('btn-apply').disabled = busy || count === 0;
+  $('btn-review-discard').disabled = busy;
 }
 
-// Keep the background's review snapshot in sync so edits survive closing
-// and reopening the panel before Apply.
-function syncReviewDraft() {
-  if (!reviewData) return;
-  send({
-    type: 'ea.batch.review',
-    batchId: reviewId,
-    items: reviewData.map(({ id, tags }) => ({ id, tags }))
-  }).catch(() => {});
+function reviewRequest(draft, type) {
+  const items = draft.rows.filter(item => !item.failed).map(item => ({ id: item.id, tags: [...item.tags] }));
+  return { type, batchId: draft.id, reviewRevision: draft.revision, items };
 }
 
-function renderReview() {
+// Save in order. Edits made while waiting are sent together against the
+// accepted revision; a response for an old review cannot replace a new one.
+async function syncReviewDraft() {
+  const draft = review;
+  draft.dirty = true;
+  if (draft.saving) return;
+  draft.saving = true;
+  try {
+    while (draft.dirty) {
+      draft.dirty = false;
+      const status = await send(reviewRequest(draft, 'ea.batch.review'));
+      if (draft !== review) return;
+      if (status.reviewConflict || status.phase !== 'reviewing' || status.batchId !== draft.id) {
+        return renderBatch(status);
+      }
+      draft.revision = status.reviewRevision;
+    }
+  } catch {
+    if (draft === review) setInlineStatus('danger', t('reviewSaveFailed'));
+  } finally {
+    draft.saving = false;
+    if (draft === review) updateReviewButtons();
+  }
+}
+
+function renderReview(focusItem) {
   const wrap = $('review-list');
+  const scrollTop = wrap.scrollTop;
   wrap.replaceChildren();
-  if (!reviewData) return;
+  const draft = review;
+  let focus;
 
-  for (const item of reviewData) {
+  for (const [index, item] of draft.rows.entries()) {
     const row = document.createElement('div');
     row.className = 'ea-review-item' + (item.failed ? ' ea-review-item--failed' : '');
 
     const subject = document.createElement('div');
     subject.className = 'ea-review-item__subject';
-    subject.textContent = item.subject || `#${item.id}`;
+    subject.textContent = item.subject ? `#${index + 1} ${item.subject}` : `#${index + 1}`;
     subject.title = subject.textContent;
     row.appendChild(subject);
 
-    const target = reviewAction === 'tag'
+    const target = draft.action === 'tag'
       ? null
       : item.tags
-        .map(key => reviewCatalog[key])
+        .map(key => draft.catalog[key])
         .find(meta => meta && !meta.moveNone && (meta.folderId || meta.folderAuto));
     if (target) {
       const moveLine = document.createElement('div');
@@ -223,13 +286,15 @@ function renderReview() {
       tags.appendChild(makeChip(t('noTags'), '', 'ea-chip--none'));
     } else {
       for (const key of item.tags) {
-        const meta = reviewCatalog[key] || { name: key, color: '' };
+        const meta = draft.catalog[key] || { name: key, color: '' };
         const chip = makeChip(meta.name, key, '', meta.color);
+        chip.setAttribute('aria-label', t('reviewRemoveTag', { name: meta.name }));
         chip.addEventListener('click', () => {
+          if (draft !== review || draft.submitting) return;
           item.tags = item.tags.filter(k => k !== key);
           closeTagMenu();
           syncReviewDraft();
-          renderReview();
+          renderReview(item);
         });
         tags.appendChild(chip);
       }
@@ -241,9 +306,12 @@ function renderReview() {
       add.type = 'button';
       add.textContent = '+ ' + t('addTagShort');
       add.setAttribute('aria-label', t('addTagShort'));
+      add.setAttribute('aria-expanded', 'false');
+      if (item === focusItem) focus = add;
       add.addEventListener('click', (e) => {
+        if (draft !== review || draft.submitting) return;
         e.stopPropagation();
-        const existing = document.querySelector('.ea-tag-menu');
+        const existing = menuAnchor === add;
         closeTagMenu();
         if (existing) return;
         openTagMenu(item, add);
@@ -255,40 +323,49 @@ function renderReview() {
     wrap.appendChild(row);
   }
 
-  const n = applyTagCount();
-  $('btn-apply').textContent = t('reviewApplyCount', { count: n });
-  $('btn-apply').disabled = n === 0;
+  wrap.scrollTop = scrollTop;
+  if (focus) focus.focus({ preventScroll: true });
+  updateReviewButtons();
 }
 
 function makeChip(text, key, extra, color) {
-  const chip = document.createElement('button');
-  chip.type = 'button';
+  const chip = document.createElement(extra ? 'span' : 'button');
+  if (!extra) chip.type = 'button';
   chip.className = 'ea-chip' + (extra ? ' ' + extra : '');
   chip.textContent = text;
-  if (key) chip.dataset.tagKey = key;
+  if (key && !extra) chip.dataset.tagKey = key;
   if (extra === 'ea-chip--failed') chip.title = key;
   if (color) chip.style.setProperty('--chip-color', color);
   return chip;
 }
 
+let menuAnchor = null;
 function openTagMenu(item, anchor) {
+  const draft = review;
+  menuAnchor = anchor;
+  anchor.setAttribute('aria-expanded', 'true');
   const menu = document.createElement('div');
   menu.className = 'ea-tag-menu ea-tag-menu--floating';
-  for (const [key, meta] of Object.entries(reviewCatalog)) {
+  menu.tabIndex = -1;
+  menu.setAttribute('role', 'group');
+  menu.setAttribute('aria-label', t('addTagShort'));
+  for (const [key, meta] of Object.entries(draft.catalog)) {
     if (meta.reserved) continue; // failure marker is background-managed only
     const picked = item.tags.includes(key);
     const opt = document.createElement('button');
     opt.type = 'button';
+    opt.disabled = picked;
     if (picked) opt.classList.add('is-picked');
     const dot = document.createElement('span');
     dot.className = 'ea-tag-menu__dot';
     dot.style.background = meta.color || 'var(--border-1)';
     opt.append(dot, document.createTextNode(meta.name || key));
     opt.addEventListener('click', () => {
+      if (draft !== review || draft.submitting || menuAnchor !== anchor) return;
       if (!item.tags.includes(key)) item.tags.push(key);
       closeTagMenu();
       syncReviewDraft();
-      renderReview();
+      renderReview(item);
     });
     menu.appendChild(opt);
   }
@@ -297,6 +374,21 @@ function openTagMenu(item, anchor) {
   // exactly why the menu appeared "below the page" until the list was scrolled.
   document.body.appendChild(menu);
   positionTagMenu(menu, anchor);
+  const choices = [...menu.querySelectorAll('button:enabled')];
+  (choices[0] || menu).focus({ preventScroll: true });
+  menu.addEventListener('keydown', event => {
+    if (choices.length && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
+      event.preventDefault();
+      const step = event.key === 'ArrowDown' ? 1 : -1;
+      const index = (choices.indexOf(document.activeElement) + step + choices.length) % choices.length;
+      choices[index].focus();
+    }
+    if (event.key === 'Escape' || event.key === 'Tab') {
+      if (event.key === 'Escape') event.preventDefault();
+      closeTagMenu();
+      anchor.focus({ preventScroll: true });
+    }
+  });
 }
 
 // Place the floating menu using viewport coordinates: open below the anchor,
@@ -312,15 +404,18 @@ function positionTagMenu(menu, anchor) {
   const height = Math.min(m.height, maxHeight);
   const left = Math.min(Math.max(margin, a.right - m.width), window.innerWidth - m.width - margin);
   let top = a.bottom + gap;
-  if (top + height > window.innerHeight - margin) {
-    const above = a.top - gap - height;
-    top = above >= margin ? above : Math.max(margin, window.innerHeight - margin - height);
-  }
+  // At the end of a scrolling list, keep the confirmation buttons clear.
+  const bottom = Math.min($('review-list').getBoundingClientRect().bottom, window.innerHeight - margin);
+  const above = a.top - gap - height;
+  if (top + height > bottom && above >= margin) top = above;
+  else top = Math.min(top, window.innerHeight - margin - height);
   menu.style.left = `${left}px`;
   menu.style.top = `${top}px`;
 }
 
 function closeTagMenu() {
+  if (menuAnchor) menuAnchor.setAttribute('aria-expanded', 'false');
+  menuAnchor = null;
   document.querySelectorAll('.ea-tag-menu').forEach(m => m.remove());
 }
 
@@ -343,19 +438,18 @@ function schedulePoll(delayMs) {
 async function poll() {
   try {
     const status = await send({ type: 'ea.batch.status' });
-    if (['analyzing', 'applying', 'reviewing', 'done', 'cancelled', 'error'].includes(status.phase)) {
-      renderBatch(status);
-    } else {
-      renderIdleOrEmpty();
-    }
+    renderBatch(status);
     schedulePoll(['analyzing', 'applying'].includes(status.phase) ? 1000 : 4000);
   } catch {
     schedulePoll(2000);
   }
 }
 
-function scanSelectionHere() {
-  return scanSelection(Number(new URLSearchParams(location.search).get('win')));
+async function scanSelectionHere() {
+  if (sourceClosed) return [];
+  const messages = await scanSelection(sourceWindow, sourceTab);
+  // A paginated query can finish after the originating tab has gone away.
+  return sourceClosed ? [] : messages;
 }
 
 async function rescan() {
@@ -366,7 +460,7 @@ async function rescan() {
   }
   const status = await send({ type: 'ea.batch.status' });
   if (['analyzing', 'applying', 'reviewing'].includes(status.phase)) {
-    if (status.phase !== 'reviewing') renderBatch(status);
+    renderBatch(status);
     return;
   }
   if (status.phase !== 'idle') await send({ type: 'ea.batch.reset', batchId: status.batchId });
@@ -414,58 +508,77 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   // Thunderbird 121+: refresh the selection count live while the popup is open.
   if (messenger.mailTabs && messenger.mailTabs.onSelectedMessagesChanged) {
-    messenger.mailTabs.onSelectedMessagesChanged.addListener(async () => {
+    messenger.mailTabs.onSelectedMessagesChanged.addListener(async tab => {
+      if (tab.windowId !== sourceWindow || (sourceTab !== null && tab.id !== sourceTab)) return;
       const status = await send({ type: 'ea.batch.status' });
-      if (!['analyzing', 'applying', 'reviewing'].includes(status.phase)) await rescan();
+      if (status.phase === 'idle') await rescan();
     });
   }
-});
-
-$('btn-start').addEventListener('click', async () => {
-  const messages = await scanSelectionHere().catch(() => []);
-  const resp = await send({ type: 'ea.batch.startWith', messages, batchAction });
-  if (resp && resp.alreadyRunning) {
-    $('popup-body').classList.add('ea-shake');
-    setTimeout(() => $('popup-body').classList.remove('ea-shake'), 300);
-    setInlineStatus('warning', t('popupStatusAlreadyRunning'));
-  } else if (resp && resp.selectionEmpty) {
+  messenger.tabs?.onRemoved?.addListener(tabId => {
+    if (tabId !== sourceTab) return;
+    sourceClosed = true;
     selection = [];
-    renderIdleOrEmpty();
-  } else {
-    schedulePoll(200);
-  }
+    $('empty-desc').textContent = t('sourceClosed');
+    if ($('popup-body').dataset.phase === 'idle') renderIdleOrEmpty();
+  });
 });
 
+async function startSelection(retryId) {
+  const start = $('btn-start');
+  const retry = $('btn-retry');
+  if (start.disabled || retry.disabled) return;
+  start.disabled = retry.disabled = true;
+  const action = batchAction;
+  try {
+    const messages = await scanSelectionHere().catch(() => []);
+    const resp = await send({
+      type: 'ea.batch.startWith', messages, batchAction: action, retryBatchId: retryId,
+      windowId: sourceWindow, tabId: sourceTab
+    });
+    if (resp?.alreadyRunning) {
+      $('popup-body').classList.add('ea-shake');
+      setTimeout(() => $('popup-body').classList.remove('ea-shake'), 300);
+      setInlineStatus('warning', t('popupStatusAlreadyRunning'));
+    } else if (resp?.selectionEmpty) {
+      selection = [];
+      if (resp.phase === 'error') await send({ type: 'ea.batch.reset', batchId: resp.batchId });
+      renderIdleOrEmpty();
+    } else {
+      schedulePoll(200);
+    }
+  } finally {
+    start.disabled = retry.disabled = false;
+  }
+}
+
+$('btn-start').addEventListener('click', () => startSelection());
 $('btn-cancel').addEventListener('click', () => send({ type: 'ea.batch.cancel', batchId: runningId }));
 $('btn-refresh').addEventListener('click', rescan);
 $('btn-rescan-done').addEventListener('click', rescan);
 $('btn-rescan-cancelled').addEventListener('click', rescan);
-$('btn-retry').addEventListener('click', async () => {
-  // Keep Retry scoped to this panel's source window too.
-  const messages = await scanSelectionHere().catch(() => []);
-  const resp = await send({ type: 'ea.batch.startWith', messages, batchAction });
-  if (resp && resp.selectionEmpty) { selection = []; renderIdleOrEmpty(); }
-  else schedulePoll(200);
-});
+$('btn-retry').addEventListener('click', () => startSelection(retryBatchId));
 $('btn-error-settings').addEventListener('click', () => messenger.runtime.openOptionsPage());
 $('btn-settings').addEventListener('click', () => messenger.runtime.openOptionsPage());
-$('btn-apply').addEventListener('click', async () => {
-  if (!reviewData) return;
-  const items = reviewData
-    .map((item, idx) => ({ item, n: idx + 1 }))
-    .filter(({ item }) => !item.failed)
-    .map(({ item, n }) => ({ id: item.id, subject: item.subject, tags: item.tags, n }));
+async function finishReview(type) {
+  const draft = review;
+  if (!draft || draft.saving || draft.submitting) return;
+  draft.submitting = true;
   closeTagMenu();
-  $('btn-apply').disabled = true;
-  reviewData = null;
-  inReview = false;
+  updateReviewButtons();
   schedulePoll(200);
-  await send({ type: 'ea.batch.apply', batchId: reviewId, items });
-  schedulePoll(200);
-});
-$('btn-review-discard').addEventListener('click', async () => {
-  reviewData = null;
-  inReview = false;
-  await send({ type: 'ea.batch.reset', batchId: reviewId });
-  await rescan();
-});
+  try {
+    const status = await send(reviewRequest(draft, type));
+    if (review !== draft) return;
+    renderBatch(status);
+    if (status.phase === 'idle') await rescan();
+  } catch {
+    if (review === draft) setInlineStatus('danger', t('reviewSaveFailed'));
+  } finally {
+    draft.submitting = false;
+    if (review === draft) updateReviewButtons();
+    schedulePoll(200);
+  }
+}
+
+$('btn-apply').addEventListener('click', () => finishReview('ea.batch.apply'));
+$('btn-review-discard').addEventListener('click', () => finishReview('ea.batch.reset'));

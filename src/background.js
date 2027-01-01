@@ -1,11 +1,15 @@
 import { incomingHandler } from './core/incoming.js';
+import { retireLegacyHosts } from './core/host-access.js';
 import { analyzeMessage } from './core/processor.js';
 import { armAbort, triggerAbort } from './providers/utils.js';
 import { DEFAULTS, FAILED_TAG } from './core/config.js';
-import { ensureTagsExist } from './core/tags.js';
-import { getLanguage, t } from './core/i18n.js';
+import { accountSkipReason, ensureTagsExist } from './core/tags.js';
+import { batchCheckNote, getLanguage, t } from './core/i18n.js';
 import { initVersionTracking } from './core/updates.js';
-import { findMovedMessage, moveWithConfirmation, pendingMoveDestination } from './core/move.js';
+import {
+  findMovedMessage, isMovedCopy, matchesReviewedHeaders, moveIsUnconfirmed,
+  moveWithConfirmation, pendingMoveDestination, prepareMove, registerMove, TransferNeedsCheck
+} from './core/move.js';
 import { scanSelection } from './core/selection.js';
 
 console.log("Email Assistant: Background script loaded.");
@@ -22,27 +26,30 @@ function notifyBasic(text) {
 // Toolbar button opens the batch panel as a tab inside the Thunderbird
 // window it was clicked in: it stays visible when the user switches apps
 // (unlike a popup) and lives inside Thunderbird (unlike a separate window).
-// One panel per window; ?win= binds each panel to its source window.
+// Bind the panel to the mail tab that was active before the panel opened.
 const panelByWindow = new Map();
 
 messenger.browserAction.onClicked.addListener(async (tab) => {
   const winId = tab.windowId;
-  const existingId = panelByWindow.get(winId);
-  if (existingId) {
+  const source = tab.mailTab || tab.type === 'mail' ? tab.id : null;
+  const url = messenger.runtime.getURL(`popup.html?win=${winId}${source ? '&tab=' + source : ''}`);
+  const panel = panelByWindow.get(winId);
+  if (panel) {
     try {
-      const t = await messenger.tabs.get(existingId);
-      if (t) { await messenger.tabs.update(existingId, { active: true }); return; }
+      const existing = await messenger.tabs.get(panel.id);
+      if (existing.windowId === winId) {
+        const rebind = source && source !== panel.source;
+        await messenger.tabs.update(panel.id, rebind ? { active: true, url } : { active: true });
+        if (rebind) panel.source = source;
+        return;
+      }
     } catch { /* stale id — create a new panel below */ }
   }
-  const created = await messenger.tabs.create({
-    url: messenger.runtime.getURL(`popup.html?win=${winId}`),
-    windowId: winId,
-    active: true
-  });
-  panelByWindow.set(winId, created.id);
+  const created = await messenger.tabs.create({ url, windowId: winId, active: true });
+  panelByWindow.set(winId, { id: created.id, source });
 });
 messenger.tabs.onRemoved.addListener((tabId) => {
-  for (const [win, id] of panelByWindow) if (id === tabId) panelByWindow.delete(win);
+  for (const [win, panel] of panelByWindow) if (panel.id === tabId) panelByWindow.delete(win);
 });
 
 // Button in the message display toolbar: summarize the currently displayed message.
@@ -70,12 +77,12 @@ function freshBatch(overrides = {}) {
   return {
     phase: 'idle',
     current: 0, total: 0, ok: 0, fail: 0, moved: 0,
-    analysisFailed: 0,
+    analysisFailed: 0, imapTagChecks: 0, uncheckedDestinations: 0, unconfirmedRows: [],
     lastSubject: '', lastError: null,
-    failDetails: [], skippedNotes: [],
+    failDetails: [], skippedNotes: new Set(),
     cancelRequested: false,
     consecutiveFails: 0,
-    reviewItems: [],
+    reviewItems: [], reviewRevision: 0,
     catalog: {},
     ...overrides
   };
@@ -90,17 +97,25 @@ function batchStatus() {
     phase: batch.phase,
     batchId: batch.batchId,
     batchAction: batch.batchAction,
+    // Reviews are shared, but Retry reads the selection of one mail tab.
+    source: batch.phase === 'error' ? batch.source : undefined,
     current: batch.current,
     total: batch.total,
     ok: batch.ok,
     fail: batch.fail,
     moved: batch.moved,
+    imapTagChecks: batch.imapTagChecks,
+    uncheckedDestinations: batch.uncheckedDestinations,
+    unconfirmedMoves: batch.unconfirmedRows.length,
+    unconfirmedRows: [...batch.unconfirmedRows],
     analysisFailed: batch.analysisFailed,
     lastSubject: batch.lastSubject,
     lastError: batch.lastError,
     failDetails: batch.failDetails.slice(0, 8),
-    skippedNotes: (batch.skippedNotes || []).slice(0, 8),
+    // Repeated skips must not crowd later warnings out of the panel.
+    skippedNotes: [...batch.skippedNotes].slice(0, 8),
     reviewItems: batch.reviewItems,
+    reviewRevision: batch.reviewRevision,
     catalog: batch.catalog
   };
 }
@@ -112,10 +127,12 @@ async function tagCatalog() {
     tagKeys: {}
   });
   const catalog = {};
-  catalog[keyMap[FAILED_TAG.key] || FAILED_TAG.key] = {
+  const failureKey = keyMap[FAILED_TAG.key] || FAILED_TAG.key;
+  catalog[failureKey] = {
     name: t('failedTagName'), color: FAILED_TAG.color, moveNone: true, reserved: true
   };
   for (const tag of customTags) {
+    if ((keyMap[tag.key] || tag.key) === failureKey) continue;
     const entry = { name: tag.name, color: tag.color };
     const folder = tag.folder || 'auto'; // legacy '' behaves like auto
     if (folder === 'none') {
@@ -142,12 +159,14 @@ async function batchConcurrency() {
   return Math.min(8, Math.max(1, Number(concurrency) || 1));
 }
 
-async function runAnalysis(messages, notify, batchAction) {
+async function runAnalysis(messages, notify, batchAction, source) {
   const myBatch = freshBatch({
     phase: 'analyzing',
     batchId: nextBatchId++,
-    batchAction,
+    batchAction, source,
     total: messages.length,
+    // Never include the private comparison fields in batchStatus or lastBatch.
+    moveIdentities: new Map(),
     reviewItems: messages.map(m => ({ id: m.id, subject: m.subject || '', author: m.author || '', tags: [], failed: null }))
   });
   batch = myBatch;
@@ -158,7 +177,6 @@ async function runAnalysis(messages, notify, batchAction) {
   const concurrency = await batchConcurrency();
   let next = 0;
   const results = new Array(messages.length).fill(null);
-  let failuresInOrder = 0;
   let stopped = false;
   const worker = async () => {
     while (!myBatch.cancelRequested && myBatch.phase === 'analyzing') {
@@ -171,8 +189,10 @@ async function runAnalysis(messages, notify, batchAction) {
       let reason = null;
       try {
         const result = await analyzeMessage({ id: m.id });
-        if (result) item.tags = [...result.tagKeys];
-        else reason = 'LLM analysis failed';
+        if (result) {
+          item.tags = [...result.tagKeys];
+          if (batchAction !== 'tag' && result.identity) myBatch.moveIdentities.set(m.id, result.identity);
+        } else reason = 'LLM analysis failed';
       } catch (error) {
         reason = String(error.message || error).slice(0, 120);
       }
@@ -202,7 +222,6 @@ async function runAnalysis(messages, notify, batchAction) {
           run = 0;
         }
       }
-      failuresInOrder = run;
       myBatch.consecutiveFails = run;
       if (run >= 3) {
         myBatch.phase = 'error';
@@ -221,7 +240,6 @@ async function runAnalysis(messages, notify, batchAction) {
       notifyBasic(t('notifyReviewReady', { count: myBatch.ok }));
     }
   }
-  myBatch.analysisFailDetails = myBatch.failDetails.slice();
   console.log(`Email Assistant: Analysis ${myBatch.phase} — ok: ${myBatch.ok}, fail: ${myBatch.fail}${stopped ? ', stopped early' : ''}`);
 }
 
@@ -290,6 +308,8 @@ async function autoFolderIdFor(item, meta) {
   if (!messenger.folders || typeof messenger.folders.create !== 'function') {
     throw new Error('Folder creation unavailable (accountsFolders permission missing)');
   }
+  await requireSourceDeletion(details.folder?.id);
+  checkCancel();
   const created = await withTimeout(messenger.folders.create(root, meta.name), IMAP_TIMEOUT, 'Folder create');
   console.log(`Email Assistant: Created folder ${accountId}/${meta.name}`);
   autoFolderCache.set(cacheKey, created.id);
@@ -314,79 +334,231 @@ async function ensureTagDefinitions(keys, catalog) {
   }
 }
 
-// After a move the message gets a new id; find it via its Message-ID header
-// and rewrite the tags there (servers may drop keywords during IMAP MOVE).
-async function reapplyTagsAtDestination(item, hmid, destId, confirmed) {
-  // Cancellation can arrive while an IMAP call settles, before the polling
-  // timer fires. Do not start the next read or write after that boundary.
-  if (batch.cancelRequested || !hmid || !item.tags || !item.tags.length) return;
+// A reset from any settings tab and an applying batch must not overwrite
+// each other's account history. Keep all writers on the background page.
+let historyWrites = Promise.resolve();
+function updateTagHistory(change) {
+  const write = historyWrites.then(change);
+  historyWrites = write.catch(() => {});
+  return write;
+}
+
+function resetTagHistory() {
+  return updateTagHistory(async () => {
+    await messenger.storage.local.set({ noTagAccounts: [], noTagFailures: {} });
+    if (batch.phase === 'applying') batch.ignoreTagFailures = true;
+    return true;
+  });
+}
+
+async function recordTagFailures(current, failures) {
+  if (!failures.length) return;
+  await updateTagHistory(async () => {
+    if (current.cancelRequested || current.ignoreTagFailures) return;
+    const { noTagAccounts, noTagFailures } = await messenger.storage.local.get({
+      noTagAccounts: [], noTagFailures: {}
+    });
+    if (current.cancelRequested) return;
+    const skipped = new Set(noTagAccounts);
+    const counts = { ...noTagFailures };
+    for (const account of failures) {
+      counts[account] = (Number(counts[account]) || 0) + 1;
+      if (counts[account] >= 3) skipped.add(account);
+    }
+    await messenger.storage.local.set({ noTagAccounts: [...skipped], noTagFailures: counts });
+    if (skipped.size > noTagAccounts.length) current.skippedNotes.add(t('tagUnsupportedNote'));
+  });
+}
+
+const messageAccount = message => message.accountId || message.folder?.accountId;
+
+// Only a complete, repeated readback of a valid tag definition is evidence
+// for the account counter. An API error or an unreadable tag list is not.
+class TagMismatch extends Error {
+  constructor(accountId) {
+    super(t('tagVerificationFailed'));
+    this.accountId = accountId;
+  }
+}
+
+async function tagDefinitionsMatch(keys, catalog) {
+  const defs = await messenger.messages.tags.list();
+  checkCancel();
+  return keys.every(key => defs.some(def => def.key === key && def.tag === catalog[key].name));
+}
+
+// messages.update() can settle before an IMAP server processes the STORE.
+// Count a mismatch only for a newly requested key that is still missing on
+// the same message, in the same account and folder, with a valid definition.
+async function writeAndVerifyTags(message, item, catalog, destination = false) {
+  const { id, tags, folder, headerMessageId } = message;
+  const accountId = messageAccount(message);
+  if (!Array.isArray(tags) || message.external || (!destination && id !== item.id)) {
+    throw new Error(t('tagReadFailed'));
+  }
+  const added = item.tags.filter(key => !tags.includes(key));
+  const timeout = destination ? 10000 : IMAP_TIMEOUT;
+  if (added.length) {
+    await withTimeout(messenger.messages.update(id, { tags: [...tags, ...added] }), timeout, 'Tag write');
+  }
+  let missing;
+  for (let attempt = 0; attempt < 5; attempt++) {
+    await sleepOrCancel(attempt ? 1000 : 500);
+    checkCancel();
+    const after = await withTimeout(messenger.messages.get(id), timeout, 'Verify tags');
+    checkCancel();
+    if (!Array.isArray(after?.tags) || after.external || after.id !== id ||
+        messageAccount(after) !== accountId || after.folder?.id !== folder?.id ||
+        (headerMessageId && after.headerMessageId !== headerMessageId) ||
+        (destination && !isMovedCopy(after, id, folder.id, item.hmid, item.sourceFields))) {
+      throw new Error(t('tagReadFailed'));
+    }
+    missing = item.tags.filter(key => !after.tags.includes(key));
+    if (!missing.length) break;
+  }
+  if (!await tagDefinitionsMatch(item.tags, catalog)) throw new Error(t('tagDefinitionMissing'));
+  if (missing.some(key => added.includes(key))) throw new TagMismatch(accountId);
+  if (missing.length) throw new Error(t('tagReadFailed'));
+}
+
+// An intact tag set needs no repair. Before returning a target with missing
+// tags, confirm its identity and re-read the current manual tags.
+async function readTagDestination(item, destId, confirmed) {
+  const hmid = item.hmid;
+  if (batch.cancelRequested || !hmid) return;
   try {
-    const moved = confirmed || await findMovedMessage(messenger.messages, destId, hmid, withTimeout);
-    if (!moved || batch.cancelRequested) return;
+    const moved = confirmed || await findMovedMessage(messenger.messages, destId, hmid, withTimeout, async delay => {
+      await sleepOrCancel(delay);
+      return !batch.cancelRequested;
+    }, item.sourceFields);
+    if (!moved || moved.id === item.id || batch.cancelRequested) return;
+    if (Array.isArray(moved.tags) && item.tags.every(tag => moved.tags.includes(tag))) return moved;
+    // A timeout confirmation already compared the actual message headers.
+    if (!confirmed && !await matchesReviewedHeaders(messenger.messages, item, moved.id, withTimeout)) return;
+    if (batch.cancelRequested) return;
+    const defined = await tagDefinitionsMatch(item.tags, batch.catalog);
     const fresh = await withTimeout(messenger.messages.get(moved.id), 10000, 'Relocate read');
-    const want = new Set([...(fresh.tags || []), ...item.tags]);
-    const have = new Set(fresh.tags || []);
-    const missing = [...want].filter(k => !have.has(k));
-    if (!missing.length || batch.cancelRequested) return;
-    await withTimeout(messenger.messages.update(moved.id, { tags: Array.from(want) }), 10000, 'Relocate tag write');
-    console.log(`Email Assistant: re-applied tags after move: ${missing.join(', ')}`);
+    if (batch.cancelRequested || !isMovedCopy(fresh, moved.id, destId, hmid, item.sourceFields)) return;
+    if (!defined) throw new ActionBlocked(t('movedTagFailed'));
+    return fresh;
   } catch (error) {
-    console.warn('Email Assistant: post-move tag re-apply skipped:', error.message || error);
+    if (error instanceof ActionBlocked) throw error;
+    if (batch.cancelRequested) return;
+    console.warn('Email Assistant: post-move tag check skipped:', error.message || error);
   }
 }
 
 const CANCELLED = Symbol('cancelled');
 const checkCancel = () => { if (batch.cancelRequested) throw CANCELLED; };
 
-async function applyReview(items, analysisStats = null) {
+// Deterministic skips and completed moves bypass retries and failure labels.
+class ActionBlocked extends Error {}
+
+// Resolve the actual folder just before applying. A display label from a
+// review, or the textual format of a folder ID, is not an account lookup.
+async function folderAccount(id) {
+  let folder;
+  if (id) {
+    try {
+      folder = await withTimeout(messenger.folders.get(id, false), IMAP_TIMEOUT, 'Move folder');
+    } catch { /* handled below */ }
+    checkCancel();
+  }
+  if (!folder?.accountId || (folder.id && folder.id !== id)) throw new ActionBlocked(t('moveAccountUnknown'));
+  return folder.accountId;
+}
+
+async function requireSourceDeletion(folderId) {
+  if (!folderId) throw new ActionBlocked(t('moveRightsUnknown'));
+  let caps;
+  try {
+    caps = await withTimeout(messenger.folders.getFolderCapabilities(folderId), IMAP_TIMEOUT, 'Source folder permissions');
+  } catch {
+    checkCancel();
+    throw new ActionBlocked(t('moveRightsUnknown'));
+  }
+  checkCancel();
+  if (typeof caps?.canDeleteMessages !== 'boolean') throw new ActionBlocked(t('moveRightsUnknown'));
+  if (!caps.canDeleteMessages) throw new ActionBlocked(t('moveDeleteDenied'));
+}
+
+async function applyReview(items) {
   // Reserve this review before the first await. Other windows can change the
   // default action, but only the action shown in this review may run.
+  const moveIdentities = batch.moveIdentities;
   const myBatch = freshBatch({
     phase: 'applying',
-    batchId: batch.batchId, batchAction: batch.batchAction,
-    total: items.length,
-    analysisFailed: analysisStats ? analysisStats.fail : 0,
-    failDetails: analysisStats ? [...analysisStats.failDetails] : [],
+    batchId: batch.batchId, batchAction: batch.batchAction, source: batch.source,
+    // Failed analyses have already finished. Carry them into the full batch
+    // totals once, including the notification and persisted diagnostics.
+    total: batch.total, current: batch.fail, fail: batch.fail,
+    analysisFailed: batch.fail,
+    failDetails: [...batch.failDetails],
     reviewItems: batch.reviewItems,
+    reviewRevision: batch.reviewRevision,
     catalog: batch.catalog
   });
   batch = myBatch;
   const { batchAction } = myBatch;
-  const { maxAttempts } = await messenger.storage.local.get({ maxAttempts: DEFAULTS.maxAttempts });
+  const { maxAttempts, noTagAccounts, tagKeys: failKeyMap } = await messenger.storage.local.get({
+    maxAttempts: DEFAULTS.maxAttempts, noTagAccounts: [], tagKeys: {}
+  });
   const doTag = batchAction !== 'move';
   const doMove = batchAction !== 'tag';
-  const { noTagFailures = {} } = await messenger.storage.local.get({ noTagFailures: {} });
-  const { noTagAccounts = [] } = await messenger.storage.local.get({ noTagAccounts: [] });
-
-  // Built-in known-bad servers: QQ/Tencent mail and Gmail accept keyword
-  // STOREs but silently drop them. Tag-only mode cannot help these accounts,
-  // so treat it as a failure instead of a silent no-op.
-  const NO_TAG_DOMAINS = [
-    { suffix: 'qq.com', reasonKey: 'skipReasonQQ' },
-    { suffix: 'vip.qq.com', reasonKey: 'skipReasonQQ' },
-    { suffix: 'foxmail.com', reasonKey: 'skipReasonQQ' },
-    { suffix: 'gmail.com', reasonKey: 'skipReasonGmail' },
-    { suffix: 'googlemail.com', reasonKey: 'skipReasonGmail' }
-  ];
-  const accountEmail = {};
-  const builtinNoTag = {};
+  const builtinNoTag = new Map();
+  const imapAccounts = new Set();
+  const localAccounts = new Set();
   try {
-    for (const a of await messenger.accounts.list(false)) {
-      const email = ((a.identities && a.identities[0] && a.identities[0].email) || a.name || '').toLowerCase();
-      accountEmail[a.id] = email;
-      const hit = NO_TAG_DOMAINS.find(d => email.endsWith('@' + d.suffix));
-      if (hit) builtinNoTag[a.id] = hit.reasonKey;
+    for (const account of await messenger.accounts.list(false)) {
+      if (account.type === 'imap') imapAccounts.add(account.id);
+      if (account.type === 'none' || account.type === 'pop3') localAccounts.add(account.id);
+      const reason = accountSkipReason(account);
+      if (reason) builtinNoTag.set(account.id, reason);
     }
   } catch { /* detection is best-effort */ }
-  const { tagKeys: failKeyMap } = await messenger.storage.local.get({ tagKeys: {} });
+  const skipReason = account => builtinNoTag.get(account) || (noTagAccounts.includes(account) && 'tagUnsupportedNote');
   const failTag = failKeyMap[FAILED_TAG.key] || FAILED_TAG.key;
   const MAX_ATTEMPTS = Math.min(10, Math.max(1, Number(maxAttempts) || DEFAULTS.maxAttempts));
 
   autoFolderCache.clear();
-  if (!myBatch.cancelRequested) await ensureTagDefinitions([...new Set(items.flatMap(i => i.tags || []))], myBatch.catalog);
+  if (doTag && !myBatch.cancelRequested) await ensureTagDefinitions([...new Set(items.flatMap(i => i.tags || []))], myBatch.catalog);
 
   const sleep = sleepOrCancel;
   const IMAP_DELAY = 500; // breathing room around IMAP operations
+  const moveOwners = new Map();
+  let alreadyInTarget = 0;
+  if (doMove) {
+    for (const item of items) {
+      const target = moveTargetFor(item, myBatch.catalog);
+      if (!target) continue;
+      item.identity = moveIdentities.get(item.id);
+      registerMove(moveOwners, item, item.identity?.id, target.folderId);
+    }
+  }
+
+  const tagFailures = [];
+  const countMismatch = error => {
+    if (error instanceof TagMismatch && imapAccounts.has(error.accountId)) tagFailures.push(error.accountId);
+  };
+
+  const checkDestination = async (item, destId, confirmed) => {
+    const target = await readTagDestination(item, destId, confirmed);
+    if (!target || myBatch.cancelRequested) return false;
+    const account = messageAccount(target);
+    if (item.tags.some(key => !target.tags.includes(key))) {
+      if (skipReason(account)) throw new ActionBlocked(t('movedTagFailed'));
+      try {
+        await writeAndVerifyTags(target, item, myBatch.catalog, true);
+      } catch (error) {
+        // MOVE already succeeded. Neither retry it nor touch the old ID.
+        if (myBatch.cancelRequested) return false;
+        countMismatch(error);
+        throw new ActionBlocked(t('movedTagFailed'));
+      }
+    }
+    if (imapAccounts.has(account)) item.imapChecked = true;
+    return true;
+  };
 
   const applyMove = async (item, destId) => {
     await sleep(IMAP_DELAY);
@@ -394,26 +566,36 @@ async function applyReview(items, analysisStats = null) {
     if (pendingMoveDestination(item) == null) {
       const src = await withTimeout(messenger.messages.get(item.id), IMAP_TIMEOUT, 'Pre-move read');
       checkCancel();
-      const hmid = src.headerMessageId || src.headers?.['message-id']?.[0];
-      // An existing copy may be the only visible match while IMAP is
-      // processing the MOVE. Only a proven empty result allows a later
-      // header lookup to confirm the move or reapply tags.
-      item.hmid = null;
-      if (hmid) {
-        const page = await withTimeout(messenger.messages.query({
-          folderId: destId, headerMessageId: hmid
-        }), 10000, 'Pre-move query');
-        checkCancel();
-        if (page && !page.id && page.messages?.length === 0) item.hmid = hmid;
+      if (src.folder?.id === destId) {
+        alreadyInTarget++;
+        return;
       }
+      if (!src.folder?.id) throw new ActionBlocked(t('moveRightsUnknown'));
+      if (src.accountId && src.folder.accountId && src.accountId !== src.folder.accountId) {
+        throw new ActionBlocked(t('moveAccountUnknown'));
+      }
+      const source = messageAccount(src) || await folderAccount(src.folder.id);
+      const target = await folderAccount(destId);
+      // Unknown account types get the same protection as IMAP. Local mail
+      // stores can still use the normal completion path after a successful upload.
+      const localSource = localAccounts.has(source);
+      item.transfer = source !== target && !(localSource && localAccounts.has(target))
+        ? { checkSource: !localSource } : null;
+      await prepareMove(messenger.messages, item, src, destId, moveOwners, withTimeout);
+      checkCancel();
     }
-    const confirmed = await moveWithConfirmation(messenger.messages, item, destId, withTimeout, IMAP_TIMEOUT);
+    const confirmed = await moveWithConfirmation(
+      messenger.messages, item, destId, withTimeout, IMAP_TIMEOUT, checkCancel, requireSourceDeletion
+    );
     myBatch.moved += 1;
-    if (doTag && item.tagApplied) await reapplyTagsAtDestination(item, item.hmid, destId, confirmed);
+    if (doTag && item.tagApplied && !await checkDestination(item, destId, confirmed)) {
+      // A read of the original cannot confirm the tags on its replacement.
+      item.imapChecked = false;
+      myBatch.uncheckedDestinations++;
+    }
     await sleep(IMAP_DELAY);
   };
 
-  const skippedTagging = new Set();
   const applyOne = async (item) => {
     // The source ID may already be gone. Confirm an outstanding MOVE before
     // tag checks or automatic folder resolution attempt to read that ID again.
@@ -424,51 +606,24 @@ async function applyReview(items, analysisStats = null) {
       // Read after the delay so edits made while waiting survive the merge.
       await sleep(IMAP_DELAY);
       checkCancel();
+      const defined = await tagDefinitionsMatch(item.tags, myBatch.catalog);
       const details = await withTimeout(messenger.messages.get(item.id), IMAP_TIMEOUT, "Tag read");
       checkCancel();
-      const account = details.accountId || (details.folder && details.folder.accountId);
-      if (account) item.accountId = account;
-      const builtinReason = account && builtinNoTag[account];
-      const learnedSkip = account && noTagAccounts.includes(account);
-      if (builtinReason || learnedSkip) {
-        const reason = t(builtinReason || 'tagUnsupportedNote');
-        const firstSkip = !skippedTagging.has(item);
-        skippedTagging.add(item);
-        if (!doMove) throw new Error(reason);
+      const account = messageAccount(details);
+      const skip = skipReason(account);
+      if (skip) {
+        const reason = t(skip);
+        if (!doMove) throw new ActionBlocked(reason);
         if (!moveTargetFor(item, myBatch.catalog)) {
-          throw new Error(t('noFallbackFolder', { reason }));
+          throw new ActionBlocked(t('noFallbackFolder', { reason }));
         }
-        if (firstSkip) {
-          myBatch.skippedNotes.push(`#${item.idx} ${item.subject || ''} · ${accountEmail[account] || account} · ${reason}`);
-        }
+        myBatch.skippedNotes.add(reason);
         myBatch.lastSubject = t('tagSkippedLine', { subject: item.subject || '' });
       } else {
-        const merged = new Set([...(details.tags || []), ...item.tags]);
-        await withTimeout(messenger.messages.update(item.id, { tags: Array.from(merged) }), IMAP_TIMEOUT, "Tag write");
-        // Verify the tags really landed. Thunderbird settles writes
-        // asynchronously, so re-read with retries before failing.
-        await sleep(IMAP_DELAY);
-        checkCancel();
-        let missing = [];
-        let readBack = null;
-        for (let attempt = 0; attempt < 5; attempt++) {
-          const after = await withTimeout(messenger.messages.get(item.id), IMAP_TIMEOUT, "Verify read");
-          readBack = after.tags || [];
-          missing = item.tags.filter(key => !readBack.includes(key));
-          if (!missing.length) break;
-          await sleep(1000);
-          checkCancel();
-        }
-        if (missing.length) {
-          throw new Error(`Tag not applied: ${missing.join(', ')} (read back: [${readBack.join(', ')}])`);
-        }
-        const defs = await messenger.messages.tags.list();
-        const defKeys = new Set(defs.map(x => x.key));
-        const undefinedKeys = item.tags.filter(key => !defKeys.has(key));
-        if (undefinedKeys.length) {
-          throw new Error(`Tag key has no definition: ${undefinedKeys.join(', ')}`);
-        }
+        if (!defined) throw new ActionBlocked(t('tagDefinitionMissing'));
+        await writeAndVerifyTags(details, item, myBatch.catalog);
         item.tagApplied = true; // retries must not tag again — the move loop owns them now
+        item.imapChecked = imapAccounts.has(account);
         await sleep(IMAP_DELAY);
         checkCancel();
       }
@@ -479,8 +634,27 @@ async function applyReview(items, analysisStats = null) {
         const destId = target.folderAuto ? await autoFolderIdFor(item, target) : target.folderId;
         await applyMove(item, destId);
       } else if (!doTag) {
-        throw new Error('No tag with a target folder');
+        throw new Error(t('noMoveTarget'));
       }
+    }
+  };
+
+  const applyAndCount = async item => {
+    try {
+      await applyOne(item);
+      myBatch.ok += 1;
+      if (item.imapChecked) myBatch.imapTagChecks++;
+    } catch (error) {
+      let reason;
+      if (error instanceof TransferNeedsCheck) {
+        // Keep ok + fail equal to the reviewed total. The panel separates
+        // these unresolved rows from definite failures within that total.
+        myBatch.unconfirmedRows.push(item.idx);
+        reason = t(error.requestFailed ? 'transferRequestFailed' : 'transferSourceUnknown');
+      } else if (error instanceof ActionBlocked) reason = error.message;
+      else throw error;
+      myBatch.fail += 1;
+      myBatch.failDetails.push({ n: item.idx, subject: item.subject || '', reason });
     }
   };
 
@@ -489,7 +663,7 @@ async function applyReview(items, analysisStats = null) {
   let cancelled = false;
   const markUnattempted = (fromIndex) => {
     for (const item of items.slice(fromIndex)) {
-      failed.push({ item, reason: 'cancelled before processing', attempts: 0 });
+      failed.push({ item });
     }
   };
   for (let k = 0; k < items.length; k++) {
@@ -510,8 +684,7 @@ async function applyReview(items, analysisStats = null) {
       continue;
     }
     try {
-      await applyOne(item);
-      myBatch.ok += 1;
+      await applyAndCount(item);
     } catch (error) {
       if (error === CANCELLED) {
         cancelled = true;
@@ -519,7 +692,7 @@ async function applyReview(items, analysisStats = null) {
         break;
       }
       console.error("Email Assistant: Apply error for message ID:", item.id, error);
-      failed.push({ item, reason: String(error.message || error).slice(0, 120), attempts: 1 });
+      failed.push({ item, error });
     }
   }
 
@@ -537,8 +710,7 @@ async function applyReview(items, analysisStats = null) {
       }
       myBatch.lastSubject = entry.item.subject || '';
       try {
-        await applyOne(entry.item);
-        myBatch.ok += 1;
+        await applyAndCount(entry.item);
       } catch (error) {
         if (error === CANCELLED) {
           cancelled = true;
@@ -546,7 +718,7 @@ async function applyReview(items, analysisStats = null) {
           break;
         }
         console.error(`Email Assistant: Apply attempt ${attempt} failed for message ID:`, entry.item.id, error);
-        still.push({ ...entry, reason: String(error.message || error).slice(0, 120), attempts: attempt });
+        still.push({ item: entry.item, error });
       }
     }
     // Commit this round's outcome even when cancelled: entries that succeeded
@@ -558,46 +730,58 @@ async function applyReview(items, analysisStats = null) {
 
   // Count remaining failures, including messages left in the retry queue
   // when the user cancelled. Empty rows were already counted above.
-  for (const { item, reason } of failed) {
+  for (const { item, error } of failed) {
     myBatch.fail += 1;
-    myBatch.failDetails.push({ n: item.idx, subject: item.subject || '', reason: cancelled && !/cancelled/i.test(reason) ? `${reason} (cancelled)` : reason });
-    if (item.accountId && /Tag not applied/.test(reason)) {
-      noTagFailures[item.accountId] = (noTagFailures[item.accountId] || 0) + 1;
-      await messenger.storage.local.set({ noTagFailures });
-      if (noTagFailures[item.accountId] >= 3 && !noTagAccounts.includes(item.accountId)) {
-        noTagAccounts.push(item.accountId);
-        await messenger.storage.local.set({ noTagAccounts });
-        myBatch.skippedNotes.push(`${t('tagUnsupportedNote')} (${item.accountId})`);
-      }
-    }
-    // The failure marker is itself a custom tag on the same server.
-    if (skippedTagging.has(item)) continue;
+    const reason = error ? String(error.message || error).slice(0, 120) : 'cancelled before processing';
+    const detail = !myBatch.cancelRequested && moveIsUnconfirmed(item) ? t('moveUnconfirmed') : reason;
+    myBatch.failDetails.push({ n: item.idx, subject: item.subject || '',
+      reason: cancelled && !/cancelled/i.test(detail) ? `${detail} (cancelled)` : detail });
+    countMismatch(error);
+    // Never overwrite unreadable tags or retry a failed tag write with a
+    // different label. A pending move can still complete on the server.
+    if ((doTag && !item.tagApplied) || moveIsUnconfirmed(item)) continue;
     try {
       await sleep(IMAP_DELAY);
       checkCancel();
       const details = await withTimeout(messenger.messages.get(item.id), IMAP_TIMEOUT, "Fail-tag read");
       checkCancel();
-      const merged = new Set([...(details.tags || []), failTag]);
+      if (!Array.isArray(details.tags) || skipReason(messageAccount(details))) continue;
+      const merged = new Set([...details.tags, failTag]);
       await withTimeout(messenger.messages.update(item.id, { tags: Array.from(merged) }), IMAP_TIMEOUT, "Tag write");
     } catch (error) {
       if (error !== CANCELLED) console.error("Email Assistant: Could not apply failure tag to message ID:", item.id, error);
     }
   }
-
-  myBatch.phase = myBatch.cancelRequested ? 'cancelled' : 'done';
   try {
-    await messenger.storage.local.set({ lastBatch: batchStatus() });
+    await recordTagFailures(myBatch, tagFailures);
+  } catch {
+    myBatch.skippedNotes.add(t('tagHistoryFailed'));
+  }
+
+  if (alreadyInTarget) myBatch.skippedNotes.add(t('alreadyInTarget', { count: alreadyInTarget }));
+  myBatch.phase = myBatch.cancelRequested ? 'cancelled' : 'done';
+  // Row numbers help match an open review. Persist only the new count.
+  myBatch.unconfirmedRows.sort((a, b) => a - b);
+  const { unconfirmedRows, ...lastBatch } = batchStatus();
+  try {
+    await messenger.storage.local.set({ lastBatch });
   } catch { /* diagnostic only */ }
-  console.log(`Email Assistant: Apply ${myBatch.phase} — ok: ${myBatch.ok}, fail: ${myBatch.fail}, moved: ${myBatch.moved}`);
-  notifyBasic(myBatch.phase === 'done'
-    ? t('notifyApplied', { ok: myBatch.ok, fail: myBatch.fail, moved: myBatch.moved })
-    : t('notifyCancelled', { ok: myBatch.ok, fail: myBatch.fail }));
-  return batchStatus();
+  const fail = myBatch.fail - unconfirmedRows.length;
+  console.log(`Email Assistant: Apply ${myBatch.phase} — ok: ${myBatch.ok}, fail: ${fail}, moved: ${myBatch.moved}, unconfirmed: ${unconfirmedRows.length}`);
+  const notice = myBatch.phase === 'done'
+    ? t('notifyApplied', { ok: myBatch.ok, fail, moved: myBatch.moved })
+    : t('notifyCancelled', { ok: myBatch.ok, fail });
+  notifyBasic([notice, batchCheckNote(lastBatch)].filter(Boolean).join(' '));
+  return { ...lastBatch, unconfirmedRows };
 }
 
-async function startBatchWith(messages, notify, batchAction) {
+async function startBatchWith(messages, notify, { batchAction, windowId, tabId = null, retryBatchId }) {
   if (tagsReady) await tagsReady;
-  if (batchAction === undefined) {
+  if (retryBatchId !== undefined) {
+    if (batch.phase !== 'error' || batch.batchId !== retryBatchId ||
+        batch.source?.windowId !== windowId || batch.source?.tabId !== tabId) return batchStatus();
+    batchAction = batch.batchAction;
+  } else if (batchAction === undefined) {
     ({ batchAction } = await messenger.storage.local.get({ batchAction: DEFAULTS.batchAction }));
   }
   if (!['tag', 'move', 'tag_move'].includes(batchAction)) batchAction = DEFAULTS.batchAction;
@@ -607,7 +791,7 @@ async function startBatchWith(messages, notify, batchAction) {
   if (!messages.length) {
     return { selectionEmpty: true, ...batchStatus() };
   }
-  const promise = runAnalysis(messages, notify, batchAction)
+  const promise = runAnalysis(messages, notify, batchAction, { windowId, tabId })
     .catch(err => {
       console.error("Email Assistant: Analysis crashed:", err);
       batch.phase = 'error';
@@ -618,15 +802,28 @@ async function startBatchWith(messages, notify, batchAction) {
   return batchStatus();
 }
 
+// Two windows may show different edits to the same batch. An unversioned
+// request is valid only while the original suggestions are still current.
+function currentReview(msg) {
+  return batch.phase === 'reviewing' && msg.batchId === batch.batchId &&
+    (msg.reviewRevision ?? 0) === batch.reviewRevision;
+}
+
+function reviewConflict() {
+  return Promise.resolve({ ...batchStatus(), reviewConflict: true });
+}
+
 function reviewedItems(msg) {
-  if (batch.phase !== 'reviewing' || runningPromise || msg.batchId !== batch.batchId) return null;
+  if (!currentReview(msg) || runningPromise) return null;
   const rows = batch.reviewItems.map((item, i) => ({ ...item, n: i + 1 })).filter(item => !item.failed);
   if (!Array.isArray(msg.items) || !rows.length || msg.items.length !== rows.length) return null;
   const seen = new Set();
   for (const [i, row] of rows.entries()) {
     const item = msg.items[i];
     if (item?.id !== row.id || seen.has(row.id) || !Array.isArray(item.tags) ||
-        item.tags.some(key => !Object.hasOwn(batch.catalog, key) || batch.catalog[key].reserved)) return null;
+        new Set(item.tags).size !== item.tags.length ||
+        item.tags.some(key => typeof key !== 'string' || !Object.hasOwn(batch.catalog, key) ||
+          batch.catalog[key].reserved)) return null;
     seen.add(row.id);
     row.tags = [...item.tags];
   }
@@ -650,27 +847,22 @@ function guardApply(promise) {
 messenger.runtime.onMessage.addListener((msg) => {
   switch (msg && msg.type) {
     case 'ea.batch.start':
-      return scanSelection(msg.windowId).then(messages => startBatchWith(messages, false, msg.batchAction));
+      return scanSelection(msg.windowId, msg.tabId).then(messages => startBatchWith(messages, false, msg));
     case 'ea.batch.startWith':
-      return startBatchWith(msg.messages || [], false, msg.batchAction);
+      return startBatchWith(msg.messages || [], false, msg);
     case 'ea.batch.apply': {
       const items = reviewedItems(msg);
-      if (!items) return Promise.resolve(batchStatus());
-      return guardApply(applyReview(items, {
-        fail: batch.analysisFailed || 0,
-        failDetails: batch.analysisFailDetails || []
-      }));
+      if (!items) return reviewConflict();
+      return guardApply(applyReview(items));
     }
-    case 'ea.batch.review':
-      // Persist the user's tag edits for the open review; the panel may be
-      // closed before Apply, and reopening it must not lose those edits.
-      if (batch.phase === 'reviewing' && msg.batchId === batch.batchId) {
-        const tagsById = new Map((msg.items || []).map(i => [i.id, i.tags || []]));
-        for (const item of batch.reviewItems) {
-          if (tagsById.has(item.id)) item.tags = [...tagsById.get(item.id)];
-        }
-      }
+    case 'ea.batch.review': {
+      const items = reviewedItems(msg);
+      if (!items) return reviewConflict();
+      // Keep failed analyses in their original positions, outside the edit.
+      for (const item of items) batch.reviewItems[item.n - 1].tags = item.tags;
+      batch.reviewRevision++;
       return Promise.resolve(batchStatus());
+    }
     case 'ea.batch.status':
       return Promise.resolve(batchStatus());
     case 'ea.batch.cancel':
@@ -679,21 +871,29 @@ messenger.runtime.onMessage.addListener((msg) => {
         batch.cancelRequested = true;
         triggerAbort();
       } else if (batch.phase === 'reviewing') {
+        if (!currentReview(msg)) return reviewConflict();
         batch = freshBatch();
       }
       return Promise.resolve(batchStatus());
     case 'ea.batch.reset':
       // A stopped worker may be reset, but a stale panel must never reset a newer review.
+      if ((batch.phase === 'reviewing' || msg.reviewRevision !== undefined) && !currentReview(msg)) return reviewConflict();
       if (!runningPromise && msg.batchId === batch.batchId) batch = freshBatch();
       return Promise.resolve(batchStatus());
     case 'ea.tags.ensure':
       return (tagsReady || Promise.resolve()).then(() => ensureTagsExist());
+    case 'ea.tags.resetDegrade':
+      return resetTagHistory();
     default:
       return undefined;
   }
 });
 
 // --- Initialize ---
+// No prompts at startup. All outbound paths require a specific grant even
+// while this migration is pending or if Thunderbird cannot remove an origin.
+retireLegacyHosts();
+
 // Wait for migration before batches can start; tagKeys must be ready.
 tagsReady = ensureTagsExist().catch(err => console.error('Email Assistant: tag init failed:', err));
 
@@ -701,7 +901,7 @@ tagsReady = ensureTagsExist().catch(err => console.error('Email Assistant: tag i
 messenger.messages.onNewMailReceived?.addListener(incomingHandler(tagsReady, id =>
   ['analyzing', 'reviewing', 'applying'].includes(batch.phase) && batch.reviewItems.some(item => item.id === id)));
 
-// Show the release notes once after an actual version increase.
+// Show the welcome notes on first use and the release notes after upgrades.
 initVersionTracking()
   .then(upgrade => {
     if (!upgrade) return;
@@ -713,4 +913,3 @@ initVersionTracking()
     });
   })
   .catch(err => console.error('Email Assistant: version tracking failed:', err));
-// ea.tags.ensure from other contexts must wait for the initial migration too.

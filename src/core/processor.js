@@ -1,6 +1,7 @@
 import { CLASSIC_TAGS } from './automation.js';
 import { DEFAULTS } from './config.js';
 import { findEmailParts } from './analysis.js';
+import { moveIdentity } from './move.js';
 import { PROVIDER_ENGINES } from '../providers/index.js';
 
 async function analyzeEmail(structuredData) {
@@ -32,7 +33,8 @@ export function tagsFromAnalysis(analysis, customTags) {
   return tagKeys;
 }
 
-// Analyze a message without touching its tags; returns { analysis, tagKeys } or null.
+// Analyze a message without touching its tags. Reuse the decoded headers for
+// duplicate detection and move verification without fetching the source twice.
 // tagKeys are the real Thunderbird tag keys (same-name manual tags are reused).
 export async function analyzeMessage(message) {
   const fullMessage = await messenger.messages.getFull(message.id);
@@ -54,5 +56,5 @@ export async function analyzeMessage(message) {
     tagKeys: {}
   });
   const tagKeys = [...tagsFromAnalysis(analysis, customTags)].map(key => keyMap[key] || key);
-  return { analysis, tagKeys };
+  return { analysis, tagKeys, identity: moveIdentity(fullMessage.headers) };
 }

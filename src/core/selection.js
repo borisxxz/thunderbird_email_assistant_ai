@@ -1,9 +1,13 @@
 // The panel itself is normally the active tab. Never fall back to another
 // window's mail when the original tab has closed or is ambiguous.
-export async function scanSelection(windowId) {
+export async function scanSelection(windowId, sourceTabId = null) {
   if (!Number.isInteger(windowId) || windowId <= 0) return [];
   const tabs = await messenger.mailTabs.query({ windowId });
-  const tab = tabs.length === 1 ? tabs[0] : tabs.find(t => t.active);
+  // Once the panel has a source, closing it must never switch the selection
+  // to a different mail tab that happens to be the last one in this window.
+  const tab = sourceTabId !== null
+    ? tabs.find(t => t.id === sourceTabId)
+    : tabs.length === 1 ? tabs[0] : tabs.find(t => t.active);
   if (!tab) return [];
   let list = await messenger.mailTabs.getSelectedMessages(tab.id);
   const messages = [];

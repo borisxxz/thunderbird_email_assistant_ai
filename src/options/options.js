@@ -1,6 +1,8 @@
 import { accessFor, autoDestination, allowsAuto, missingPresets } from '../core/automation.js';
-import { DEFAULTS, PROVIDERS, providerSettings, officialHost } from '../core/config.js';
+import { DEFAULTS, PROVIDERS, providerEndpoint, providerSettings, officialHost } from '../core/config.js';
 import { listModels, testConnection } from '../core/connection.js';
+import { hasHostAccess, retireLegacyHosts } from '../core/host-access.js';
+import { accountSkipReason, isFailureLabel, isUserTagKey } from '../core/tags.js';
 import { getLanguage, setLanguage, t, LANGUAGES } from '../core/i18n.js';
 import { icons } from '../ui/icons.js';
 
@@ -18,7 +20,18 @@ let settings = null;
 let customTags = [];
 let editingIndex = -1;
 let lastFocused = null;
-let formGeneration = 0; // invalidates in-flight connection requests on provider switch
+let formRequest;
+function invalidateForm() {
+  formRequest?.abort();
+  formRequest = null;
+}
+
+function newFormRequest() {
+  invalidateForm();
+  formRequest = new AbortController();
+  return formRequest.signal;
+}
+const providerLabel = key => key === 'custom' ? t('customProvider') : PROVIDERS[key].label;
 
 // ---------- Toast ----------
 function showToast(kind, message, sticky = false) {
@@ -109,9 +122,11 @@ function renderLanguageSeg() {
   seg.innerHTML = '';
   const choose = async (code) => {
     if (code === currentLang) return;
+    invalidateForm();
     currentLang = code;
     await setLanguage(code);
-    renderAll();
+    if (currentLang !== code) return;
+    renderAll(true);
     const btn = seg.querySelector(`[data-lang="${code}"]`);
     if (btn) btn.focus();
   };
@@ -136,39 +151,61 @@ function renderLanguageSeg() {
   }
 }
 
-// ---------- 导航 ----------
+let hostAccessReady = false;
 async function requestHost(url) {
   const access = accessFor(url);
   if (!access) throw new Error(t('baseUrlInvalid'));
-  if (!await messenger.permissions.request(access)) throw new Error(t('hostDenied'));
+  if (!hostAccessReady) throw new Error(t('hostMigrationFailed'));
+  // Keep request() in the button's user gesture, before any asynchronous reads.
+  if (!await messenger.permissions.request(access) || !await hasHostAccess(access)) {
+    throw new Error(t('hostDenied'));
+  }
 }
 
 let autoRevision = 0;
 let snapshot;
-async function renderAutomation() {
+function automationSnapshot(stored) {
+  const dest = autoDestination(stored);
+  // A different settings tab can rotate the key while the host prompt is
+  // open. Keep it out of the displayed destination and the saved consent.
+  const key = dest && stored[providerSettings(dest.provider).apiKey];
+  return { dest, key, previous: stored.autoTag };
+}
+
+async function renderAutomation(keepDraft = false) {
   const revision = ++autoRevision;
   const root = $('auto-accounts');
+  const selected = keepDraft && root.childElementCount
+    ? new Set([...root.querySelectorAll(':checked')].map(box => box.value)) : null;
   root.replaceChildren();
   $('auto-save').disabled = true;
   $('auto-destination').textContent = '';
   try {
     const [stored, accounts] = await Promise.all([
-      messenger.storage.local.get({ ...DEFAULTS, autoTag: null }), messenger.accounts.list(false)
+      messenger.storage.local.get({ ...DEFAULTS, autoTag: null, noTagAccounts: [] }), messenger.accounts.list(false)
     ]);
     if (revision !== autoRevision) return;
-    const dest = autoDestination(stored);
-    snapshot = { dest, previous: stored.autoTag };
+    const next = automationSnapshot(stored);
+    const restore = selected && JSON.stringify(snapshot) === JSON.stringify(next);
+    snapshot = next;
+    const { dest } = snapshot;
     $('auto-destination').textContent = dest
-      ? `${PROVIDERS[dest.provider].label} · ${dest.model} · ${dest.url}` : t('autoMissing');
+      ? `${providerLabel(dest.provider)} · ${dest.model} · ${dest.url}` : t('autoMissing');
     for (const account of accounts) {
       if (!account.id || account.type === 'none') continue;
       const label = el('label');
       const box = el('input');
       box.type = 'checkbox';
       box.value = account.id;
-      box.disabled = !dest;
-      box.checked = allowsAuto(stored, account.id);
-      label.append(box, el('span', null, account.name || account.id));
+      const builtin = accountSkipReason(account);
+      const paused = stored.noTagAccounts.includes(account.id);
+      const reason = builtin || (paused && 'autoPaused');
+      box.disabled = !dest || !!builtin;
+      // A learned pause preserves consent. Keep it visible and revocable.
+      box.checked = !builtin && (restore ? selected.has(account.id) :
+        allowsAuto({ ...stored, noTagAccounts: [] }, account.id));
+      const name = account.name || account.id;
+      label.append(box, el('span', null, reason ? `${name} · ${t(reason)}` : name));
       root.appendChild(label);
     }
     $('auto-save').disabled = !dest || !root.childElementCount;
@@ -187,7 +224,7 @@ async function saveAutomation(stop) {
       await requestHost(snapshot.dest.url);
       const stored = await messenger.storage.local.get({ ...DEFAULTS, autoTag: null });
       if (revision !== autoRevision) return;
-      if (JSON.stringify(snapshot) !== JSON.stringify({ dest: autoDestination(stored), previous: stored.autoTag })) {
+      if (JSON.stringify(snapshot) !== JSON.stringify(automationSnapshot(stored))) {
         throw new Error(t('autoChanged'));
       }
     }
@@ -251,7 +288,6 @@ function renderProviderGrid() {
   const keys = Object.keys(PROVIDERS);
 
   keys.forEach((key, i) => {
-    const meta = PROVIDERS[key];
     const card = el('div', 'ea-radio-card');
     card.setAttribute('role', 'radio');
     card.setAttribute('aria-checked', String(key === settings.provider));
@@ -261,7 +297,7 @@ function renderProviderGrid() {
 
     const head = el('div', 'ea-radio-card__head');
     head.appendChild(el('span', 'ea-radio-card__radio'));
-    head.appendChild(el('span', 'ea-radio-card__label', meta.label));
+    head.appendChild(el('span', 'ea-radio-card__label', providerLabel(key)));
     card.appendChild(head);
     if (key === 'ollama') {
       const badgeRow = el('div', null);
@@ -286,7 +322,7 @@ function renderProviderGrid() {
 
 function selectProvider(key) {
   if (settings.provider === key) return;
-  formGeneration++; // stale fetch/test responses from the previous provider are ignored
+  invalidateForm();
   settings.provider = key;
   renderProviderGrid();
   $('provider-grid').querySelector('[aria-checked="true"]').focus();
@@ -305,15 +341,21 @@ function setFieldError(input, errorEl, message) {
   }
 }
 
-function renderProviderPanel() {
+function renderProviderPanel(keepDraft = false) {
   const key = settings.provider;
   const meta = PROVIDERS[key];
   const { apiKey: apiKeyField, baseUrl: baseUrlField, model: modelField } = providerSettings(key);
   const panel = $('provider-panel');
+  // Language changes rebuild the labels, but must neither save nor discard
+  // edits. Provider changes always start from that provider's own settings.
+  const previous = keepDraft ? panel.firstElementChild : null;
+  const draft = (id, fallback) => previous?.querySelector('#' + id)?.value ?? fallback;
   panel.innerHTML = '';
 
   const form = el('form');
   form.noValidate = true;
+  // An answer to a pending host prompt must not send the old form's credentials.
+  form.addEventListener('input', invalidateForm);
 
   const rows = [];
 
@@ -322,7 +364,7 @@ function renderProviderPanel() {
   const urlInput = el('input', 'ea-input ea-u-mono');
   urlInput.type = 'text';
   urlInput.id = 'field-baseurl';
-  urlInput.value = settings[baseUrlField];
+  urlInput.value = draft(urlInput.id, settings[baseUrlField]);
   urlInput.placeholder = meta.defaultBaseUrl;
   const urlHelp = el('p', 'ea-help', t('baseUrlHelp'));
   const endpointPreview = el('p', 'ea-help');
@@ -337,7 +379,7 @@ function renderProviderPanel() {
   modelInput.type = 'text';
   modelInput.id = 'field-model';
   modelInput.setAttribute('list', 'model-options');
-  modelInput.value = settings[modelField];
+  modelInput.value = draft(modelInput.id, settings[modelField]);
   modelInput.placeholder = meta.defaultModel;
   const modelDatalist = el('datalist');
   modelDatalist.id = 'model-options';
@@ -352,6 +394,7 @@ function renderProviderPanel() {
 
   let keyInput = null;
   let keyError = null;
+  let eye = null;
   if (meta.needsApiKey || meta.optionalApiKey) {
     const keyRow = el('div', 'ea-form-row');
     keyRow.appendChild(el('label', null, t('apiKeyLabel'))).htmlFor = 'field-apikey';
@@ -359,8 +402,8 @@ function renderProviderPanel() {
     keyInput = el('input', 'ea-input ea-u-mono');
     keyInput.type = 'password';
     keyInput.id = 'field-apikey';
-    keyInput.value = settings[apiKeyField];
-    const eye = el('button', 'ea-icon-btn ea-pw-toggle');
+    keyInput.value = draft(keyInput.id, settings[apiKeyField]);
+    eye = el('button', 'ea-icon-btn ea-pw-toggle');
     eye.type = 'button';
     eye.setAttribute('aria-label', t('showPassword'));
     eye.appendChild(icons.eye());
@@ -394,23 +437,24 @@ function renderProviderPanel() {
     form.appendChild(local);
 
     const details = el('details', 'ea-details');
+    details.open = !!previous?.querySelector('.ea-details:not(.ea-advanced)')?.open;
     const summary = el('summary', null, t('ollamaHelpLink'));
     const p = el('p', null, t('ollamaHelpBody'));
     details.append(summary, p);
     form.appendChild(details);
-  } else if (meta.privacyNote) {
+  } else {
     const privacy = el('div', 'ea-note ea-note--privacy');
     privacy.appendChild(icons.warn());
-    privacy.appendChild(el('span', null, meta.privacyNote));
+    privacy.appendChild(el('span', null, key === 'custom' ? t('gatewayPrivacyNote')
+      : t('cloudPrivacyNote', { provider: meta.label })));
     const hostWarning = el('div', 'ea-note ea-note--danger');
     hostWarning.hidden = true;
     const refreshWarning = () => {
-      let actualHost = '';
-      try { actualHost = new URL(urlInput.value.trim()).host; } catch { /* incomplete URL */ }
-      const expected = officialHost(key);
-      const thirdParty = actualHost && expected && actualHost !== expected;
-      hostWarning.hidden = !thirdParty;
-      if (thirdParty) hostWarning.textContent = t('customHostWarning', { host: actualHost, official: expected });
+      let actual;
+      try { actual = new URL(urlInput.value.trim()); } catch { /* incomplete URL */ }
+      hostWarning.hidden = !actual?.host || actual.origin === new URL(meta.defaultBaseUrl).origin;
+      hostWarning.textContent = hostWarning.hidden ? '' : t(key === 'custom' ? 'gatewayWarning' : 'customHostWarning',
+        { host: actual.origin, official: officialHost(key) });
     };
     urlInput.addEventListener('input', refreshWarning);
     refreshWarning();
@@ -419,6 +463,7 @@ function renderProviderPanel() {
 
   // 高级设置（并发数 / Temperature / Max tokens）
   const adv = el('details', 'ea-details ea-advanced');
+  adv.open = !!previous?.querySelector('.ea-advanced')?.open;
   const advSummary = el('summary', null, t('advSettings'));
   const advGrid = el('div', 'ea-adv-grid');
 
@@ -429,7 +474,7 @@ function renderProviderPanel() {
     const input = el('input', 'ea-input');
     input.type = type;
     input.id = id;
-    input.value = value;
+    input.value = draft(id, value);
     if (min !== undefined) input.min = min;
     if (max !== undefined) input.max = max;
     if (step !== undefined) input.step = step;
@@ -476,7 +521,13 @@ function renderProviderPanel() {
   resetBtn.addEventListener('click', () => {
     urlInput.value = meta.defaultBaseUrl;
     modelInput.value = meta.defaultModel;
-    if (keyInput) keyInput.value = '';
+    if (keyInput) {
+      keyInput.value = '';
+      keyInput.type = 'password';
+      eye.setAttribute('aria-label', t('showPassword'));
+      setFieldError(keyInput, keyError, null);
+    }
+    setFieldError(modelInput, modelError, null);
     advFields[0].input.value = DEFAULTS.concurrency;
     advFields[1].input.value = '';
     advFields[2].input.value = '';
@@ -500,14 +551,28 @@ function renderProviderPanel() {
     const base = urlInput.value.trim().replace(/\/+$/, '');
     if (!base || !meta.endpointSuffix) return;
     const model = modelInput.value.trim() || meta.defaultModel;
-    const suffix = meta.endpointSuffix.replace('{model}', model);
     endpointPreview.appendChild(el('span', null, t('fullEndpoint') + ' '));
-    const urlSpan = el('span', 'ea-u-mono', `${base}/${suffix}`);
+    const urlSpan = el('span', 'ea-u-mono', providerEndpoint(meta, base, model));
     urlSpan.style.wordBreak = 'break-all';
     endpointPreview.appendChild(urlSpan);
   };
-  urlInput.addEventListener('input', () => { setFieldError(urlInput, urlError, null); updateEndpointPreview(); });
-  modelInput.addEventListener('input', updateEndpointPreview);
+  const clearModels = () => {
+    modelDatalist.textContent = '';
+    modelHelp.textContent = t('modelHelp');
+  };
+  urlInput.addEventListener('input', () => {
+    setFieldError(urlInput, urlError, null);
+    clearModels();
+    updateEndpointPreview();
+  });
+  modelInput.addEventListener('input', () => {
+    setFieldError(modelInput, modelError, null);
+    updateEndpointPreview();
+  });
+  keyInput?.addEventListener('input', () => {
+    setFieldError(keyInput, keyError, null);
+    clearModels();
+  });
 
   const currentValues = () => {
     const values = { provider: key, ...readAdvanced() };
@@ -517,65 +582,49 @@ function renderProviderPanel() {
     return values;
   };
 
-  fetchModelsBtn.addEventListener('click', async () => {
-    const gen = ++formGeneration;
-    fetchModelsBtn.classList.add('is-loading');
+  async function runProbe(button, fetchModels) {
+    if (button.disabled) return;
+    const signal = newFormRequest();
+    button.disabled = true;
+    button.classList.add('is-loading');
     try {
       const values = currentValues();
       await requestHost(values[baseUrlField]);
-      if (gen !== formGeneration) return;
-      const models = await listModels(values);
-      if (gen !== formGeneration) return;
-      modelDatalist.textContent = '';
-      for (const model of models) {
-        const option = el('option');
-        option.value = model;
-        modelDatalist.appendChild(option);
+      if (signal.aborted) return;
+      if (fetchModels) {
+        const models = await listModels(values, signal);
+        if (signal.aborted) return;
+        clearModels();
+        for (const model of models) {
+          const option = el('option');
+          option.value = model;
+          modelDatalist.appendChild(option);
+        }
+        modelHelp.textContent = t('modelsFetched', { count: models.length });
+      } else {
+        await testConnection(values, signal);
+        if (!signal.aborted) showToast('success', t('testOk', { provider: providerLabel(key) }));
       }
-      modelHelp.textContent = t('modelsFetched', { count: models.length });
     } catch (err) {
-      if (gen !== formGeneration) return;
-      modelHelp.textContent = t('modelHelp');
-      let msg = String(err.message || err);
-      if (/NetworkError|Failed to fetch/i.test(msg)) {
-        msg += ' ' + t('testHint');
-      }
-      showToast('danger', t('fetchModelsFailed', { message: msg }), true);
+      if (signal.aborted) return;
+      if (fetchModels) clearModels();
+      const message = String(err.message || err);
+      showToast('danger', t(fetchModels ? 'fetchModelsFailed' : 'testFailed', { message }), true);
     } finally {
-      fetchModelsBtn.classList.remove('is-loading');
+      button.classList.remove('is-loading');
+      button.disabled = false;
     }
-  });
-
-  testBtn.addEventListener('click', async () => {
-    const gen = ++formGeneration;
-    testBtn.classList.add('is-loading');
-    try {
-      const values = currentValues();
-      await requestHost(values[baseUrlField]);
-      if (gen !== formGeneration) return;
-      await testConnection(values);
-      if (gen !== formGeneration) return;
-      showToast('success', t('testOk', { provider: meta.label }));
-    } catch (err) {
-      if (gen !== formGeneration) return;
-      let msg = String(err.message || err);
-      if (/NetworkError|Failed to fetch/i.test(msg)) {
-        msg += ' ' + t('testHint');
-      }
-      showToast('danger', t('testFailed', { message: msg }), true);
-    } finally {
-      testBtn.classList.remove('is-loading');
-    }
-  });
+  }
+  fetchModelsBtn.addEventListener('click', () => runProbe(fetchModelsBtn, true));
+  testBtn.addEventListener('click', () => runProbe(testBtn, false));
 
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
 
     let firstBad = null;
-    const values = { provider: key, ...readAdvanced(), [baseUrlField]: urlInput.value.trim(), [modelField]: modelInput.value.trim() };
-    if (keyInput) values[apiKeyField] = keyInput.value.trim();
+    const values = currentValues();
 
-    if (!isValidUrl(values[baseUrlField])) {
+    if (!accessFor(values[baseUrlField])) {
       setFieldError(urlInput, urlError, t('baseUrlInvalid'));
       firstBad = firstBad || urlInput;
     }
@@ -594,32 +643,25 @@ function renderProviderPanel() {
       return;
     }
 
+    const signal = newFormRequest();
     try {
-      const gen = ++formGeneration;
       await requestHost(values[baseUrlField]);
       const saved = await messenger.storage.local.get(DEFAULTS);
-      if (gen !== formGeneration || JSON.stringify(currentValues()) !== JSON.stringify(values)) return;
+      if (signal.aborted || JSON.stringify(currentValues()) !== JSON.stringify(values)) return;
       const changed = saved.provider !== key || [apiKeyField, modelField, baseUrlField].some(field =>
         Object.hasOwn(values, field) && values[field] !== saved[field]);
       await messenger.storage.local.set(changed ? { ...values, autoTag: null } : values);
       if (!$('panel-auto').hidden) renderAutomation();
-      Object.assign(settings, values);
+      Object.assign(settings, values, { provider: settings.provider });
+      if (signal.aborted) return;
       showToast('success', t('toastSaved'));
     } catch (err) {
+      if (signal.aborted) return;
       showToast('danger', t('toastSaveFailed', { message: err.message }), true);
     }
   });
 
   updateEndpointPreview();
-}
-
-function isValidUrl(value) {
-  try {
-    const u = new URL(value);
-    return u.protocol === 'http:' || u.protocol === 'https:';
-  } catch {
-    return false;
-  }
 }
 
 // ---------- 标签管理 ----------
@@ -760,10 +802,12 @@ function validateTagForm() {
   const prompt = $('tag-prompt').value.trim();
   let ok = true;
 
-  if (!name) { setFieldError($('tag-name'), $('tag-name-error'), t('tagNameRequired')); ok = false; }
-  else setFieldError($('tag-name'), $('tag-name-error'), null);
+  if (!name || isFailureLabel(name)) {
+    setFieldError($('tag-name'), $('tag-name-error'), t(name ? 'tagNameReserved' : 'tagNameRequired'));
+    ok = false;
+  } else setFieldError($('tag-name'), $('tag-name-error'), null);
 
-  const keyValid = /^[a-z0-9_]+$/.test(key);
+  const keyValid = isUserTagKey(key);
   const keyDup = customTags.some((tag, i) => tag.key === key && i !== editingIndex);
   if (!keyValid || keyDup) { setFieldError($('tag-key'), $('tag-key-error'), t('tagKeyInvalid')); ok = false; }
   else setFieldError($('tag-key'), $('tag-key-error'), null);
@@ -774,48 +818,59 @@ function validateTagForm() {
   return ok ? { name, key, prompt, color: $('tag-color').value, folder: $('tag-folder').value || 'auto' } : null;
 }
 
-function saveTagForm() {
+async function saveTagForm() {
   const tag = validateTagForm();
   if (!tag) {
     const firstError = document.querySelector('#tag-form .is-error');
     if (firstError) { firstError.classList.add('ea-shake'); setTimeout(() => firstError.classList.remove('ea-shake'), 300); firstError.focus(); }
     return;
   }
-  if (editingIndex >= 0) customTags[editingIndex] = tag;
-  else customTags.push(tag);
-  persistTags();
-  closeModal($('tag-modal'));
+  const next = [...customTags];
+  if (editingIndex >= 0) next[editingIndex] = tag;
+  else next.push(tag);
+  if (await persistTags(next)) closeModal($('tag-modal'));
 }
 
-async function persistTags() {
-  await messenger.storage.local.set({ customTags });
+async function persistTags(next) {
+  try {
+    await messenger.storage.local.set({ customTags: next });
+  } catch (err) {
+    showToast('danger', t('toastSaveFailed', { message: err.message }), true);
+    return false;
+  }
+  customTags = next;
   renderTagList();
   messenger.runtime.sendMessage({ type: 'ea.tags.ensure' }).catch(() => {});
+  return true;
 }
 
 // ---------- 诊断导出 ----------
-async function copyDiagnosis() {
+async function diagnosisText() {
   const manifest = messenger.runtime.getManifest();
-  const { tagKeys } = await messenger.storage.local.get({ tagKeys: {} });
+  const { tagKeys, noTagAccounts, noTagFailures, lastBatch } = await messenger.storage.local.get({
+    tagKeys: {}, noTagAccounts: [], noTagFailures: {}, lastBatch: null
+  });
   const tbTags = await messenger.messages.tags.list();
-  let accountEmails = [];
+  // A skipped note can contain a subject and an address. Keep only counts,
+  // local account numbers and the same built-in decision as the batch.
+  const accounts = new Map();
   try {
-    accountEmails = (await messenger.accounts.list(false)).map(a => ({
-      email: (a.identities && a.identities[0] && a.identities[0].email) || a.name || a.id
-    }));
+    for (const a of await messenger.accounts.list(false)) {
+      accounts.set(a.id, accountSkipReason(a) || 'none');
+    }
   } catch { /* ignore */ }
-  const { noTagAccounts = [] } = await messenger.storage.local.get({ noTagAccounts: [] });
-  const { noTagFailures = {} } = await messenger.storage.local.get({ noTagFailures: {} });
-  const { lastBatch = null } = await messenger.storage.local.get({ lastBatch: null });
+  const ids = new Set([...accounts.keys(), ...noTagAccounts, ...Object.keys(noTagFailures)]);
   const lines = [
     '[Email Assistant tag diagnosis]',
-    `accounts with tagging auto-skipped (learned): ${noTagAccounts.length ? noTagAccounts.join(', ') : '(none)'}`,
-    'accounts with tagging pre-skipped (built-in QQ/Gmail detection): see their e-mail addresses above',
-    `tag write failure counts: ${Object.keys(noTagFailures).length ? Object.entries(noTagFailures).map(([k, v]) => k + ':' + v).join(' ') : '(none)'}`,
+    `accounts with tagging auto-skipped (learned): ${noTagAccounts.length}`,
+    ...[...ids].map((id, i) =>
+      `  #${i + 1}  built-in=${accounts.get(id) || 'unknown'}  learned=${noTagAccounts.includes(id)}  failures=${Number(noTagFailures[id]) || 0}`),
     ...(lastBatch ? [
       `last batch: ${lastBatch.phase}, ok=${lastBatch.ok} fail=${lastBatch.fail} moved=${lastBatch.moved}`,
-      ...(lastBatch.failDetails || []).map(d => `  fail #${d.n}: ${d.reason}`),
-      ...(lastBatch.skippedNotes || []).map(n => `  note: ${n}`),
+      `  analysis failures=${lastBatch.analysisFailed || 0}  skip notes=${lastBatch.skippedNotes?.length || 0}`,
+      `  IMAP tags checked locally=${Number(lastBatch.imapTagChecks) || 0}`,
+      `  moved messages with tags unchecked=${Number(lastBatch.uncheckedDestinations) || 0}`,
+      `  unconfirmed cross-account moves included in fail=${Number(lastBatch.unconfirmedMoves) || 0}`,
     ] : ['last batch: (none)']),
     `version: ${manifest.version}`,
     `language: ${currentLang}`,
@@ -825,9 +880,6 @@ async function copyDiagnosis() {
     '',
     'stored key map (def key -> real key):',
     ...Object.entries(tagKeys).map(([k, v]) => `  ${k} -> ${v}`),
-    '',
-    'accounts:',
-    ...accountEmails.map(x => `  ${x.email}`),
     '',
     'Thunderbird tag list:',
     ...tbTags.map(x => `  key=${x.key}  name=${x.tag}`),
@@ -840,10 +892,15 @@ async function copyDiagnosis() {
     'unmapped custom tags:',
     ...customTags
       .filter(x => !tagKeys[x.key])
-      .map(x => `  def ${x.key} (no mapping, would write raw key)`),
+      .map(x => `  def ${x.key} (no mapping)`),
   ];
+  return lines.join('\n');
+}
+
+async function copyDiagnosis() {
   try {
-    await navigator.clipboard.writeText(lines.join('\n'));
+    const text = await diagnosisText();
+    await navigator.clipboard.writeText(text);
     showToast('success', t('diagnoseCopied'));
   } catch (err) {
     showToast('danger', t('diagnoseFailed', { message: err.message || err }), true);
@@ -883,7 +940,7 @@ function normalizeImportedTag(raw) {
   const prompt = typeof raw.prompt === 'string' ? raw.prompt.trim() : '';
   let folder = typeof raw.folder === 'string' ? raw.folder.trim() : '';
   if (folder !== 'none' && folder !== 'auto') folder = folder || 'auto'; // plain '' (legacy) → auto
-  if (!name || !prompt || !/^[a-z0-9_]+$/.test(key)) return null;
+  if (!name || isFailureLabel(name) || !prompt || !isUserTagKey(key)) return null;
   return { name, key, prompt, color: normalizeTagColor(raw.color), folder };
 }
 
@@ -892,33 +949,34 @@ async function importTags(file) {
   try {
     parsed = JSON.parse(await file.text());
   } catch {
-    showToast('danger', t('importFailed', { message: 'Invalid JSON' }), true);
+    showToast('danger', t('importFailed', { message: t('importInvalidJson') }), true);
     return;
   }
   const tags = Array.isArray(parsed) ? parsed : (parsed && Array.isArray(parsed.tags) ? parsed.tags : null);
   if (!tags) {
-    showToast('danger', t('importFailed', { message: 'No tags array found' }), true);
+    showToast('danger', t('importFailed', { message: t('importMissingTags') }), true);
     return;
   }
 
   let added = 0, updated = 0, skipped = 0;
+  const next = [...customTags];
   for (const raw of tags) {
     const tag = normalizeImportedTag(raw);
     if (!tag) {
       skipped += 1;
       continue;
     }
-    const idx = customTags.findIndex(existing => existing.key === tag.key);
+    const idx = next.findIndex(existing => existing.key === tag.key);
     if (idx >= 0) {
-      customTags[idx] = tag;
+      next[idx] = tag;
       updated += 1;
     } else {
-      customTags.push(tag);
+      next.push(tag);
       added += 1;
     }
   }
 
-  if (added || updated) await persistTags();
+  if ((added || updated) && !await persistTags(next)) return;
   const kind = (added || updated) ? 'success' : 'warning';
   showToast(kind, t('importResult', { added, updated, skipped }));
 }
@@ -932,18 +990,19 @@ function confirmDeleteTag(index) {
 }
 
 // ---------- 全量渲染 ----------
-function renderAll() {
+function renderAll(keepDraft = false) {
   applyStaticTexts();
-  if (!$('panel-auto').hidden) renderAutomation();
+  if (!$('panel-auto').hidden) renderAutomation(keepDraft);
   renderLanguageSeg();
   renderProviderGrid();
-  renderProviderPanel();
+  renderProviderPanel(keepDraft);
   renderTagList();
 }
 
 // ---------- 初始化 ----------
 document.addEventListener('DOMContentLoaded', async () => {
   currentLang = await getLanguage();
+  hostAccessReady = await retireLegacyHosts();
   const stored = await messenger.storage.local.get(DEFAULTS);
   settings = stored;
   const { customTags: tags } = await messenger.storage.local.get({ customTags: DEFAULTS.customTags });
@@ -954,6 +1013,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   $('auto-stop').addEventListener('click', () => saveAutomation(true));
   $('btn-presets').addEventListener('click', addPresets);
   renderAll();
+  if (!hostAccessReady) showToast('danger', t('hostMigrationFailed'), true);
   messenger.runtime.sendMessage({ type: 'ea.tags.ensure' }).catch(() => {});
 
   $('add-tag-btn').addEventListener('click', () => openTagModal(-1));
@@ -961,8 +1021,13 @@ document.addEventListener('DOMContentLoaded', async () => {
   $('btn-export-tags').addEventListener('click', exportTags);
   $('btn-diagnose').addEventListener('click', copyDiagnosis);
   $('btn-reset-degrade').addEventListener('click', async () => {
-    await messenger.storage.local.set({ noTagAccounts: [], noTagFailures: {} });
-    showToast('success', t('resetDegradeDone'));
+    try {
+      if (!await messenger.runtime.sendMessage({ type: 'ea.tags.resetDegrade' })) throw new Error(t('tagHistoryFailed'));
+      await renderAutomation(true);
+      showToast('success', t('resetDegradeDone'));
+    } catch (err) {
+      showToast('danger', t('toastSaveFailed', { message: err.message }), true);
+    }
   });
   $('btn-import-tags').addEventListener('click', () => $('import-tags-file').click());
   $('import-tags-file').addEventListener('change', async (e) => {
@@ -977,18 +1042,18 @@ document.addEventListener('DOMContentLoaded', async () => {
   $('tag-color').addEventListener('input', renderColorPresets);
   $('tag-key').addEventListener('input', () => {
     const key = $('tag-key').value.trim();
-    const valid = /^[a-z0-9_]+$/.test(key);
+    const valid = isUserTagKey(key);
     const dup = customTags.some((tag, i) => tag.key === key && i !== editingIndex);
     setFieldError($('tag-key'), $('tag-key-error'), (valid && !dup) || !key ? null : t('tagKeyInvalid'));
   });
 
   $('confirm-cancel').addEventListener('click', () => closeModal($('confirm-modal')));
   $('confirm-close').addEventListener('click', () => closeModal($('confirm-modal')));
-  $('confirm-ok').addEventListener('click', () => {
+  $('confirm-ok').addEventListener('click', async () => {
     if (pendingDeleteIndex >= 0) {
-      customTags.splice(pendingDeleteIndex, 1);
+      const next = customTags.filter((_, i) => i !== pendingDeleteIndex);
+      if (!await persistTags(next)) return;
       pendingDeleteIndex = -1;
-      persistTags();
     }
     closeModal($('confirm-modal'));
   });

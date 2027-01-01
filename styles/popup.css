@@ -26,6 +26,11 @@ body { display: flex; flex-direction: column; }
   overflow-y: auto;
   min-height: 0;
 }
+.ea-popup__body .ea-status {
+  height: auto;
+  min-height: 24px;
+  flex-shrink: 0;
+}
 
 .ea-popup__foot {
   display: flex;
@@ -153,11 +158,19 @@ body { display: flex; flex-direction: column; }
 .ea-stat--ok .ea-stat__num, .ea-stat--ok .ea-stat__label { color: var(--success); }
 .ea-stat--fail .ea-stat__num, .ea-stat--fail .ea-stat__label { color: var(--danger); }
 .ea-stat--ok .ea-stat__label, .ea-stat--fail .ea-stat__label { color: var(--text-2); }
+.ea-popup__body[data-check-moves="true"] .ea-stat--fail .ea-stat__num { color: var(--warning); }
+.ea-popup__body[data-check-moves="true"] .ea-stat--fail svg { display: none; }
 
 .ea-fail-details { display: flex; flex-direction: column; gap: var(--space-1); font-size: var(--text-sm); color: var(--text-3); }
-.ea-fail-details div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ea-fail-details div { overflow-wrap: anywhere; }
+#done-moved { white-space: pre-line; }
 
 /* ---------- Review（标签确认）视图 ---------- */
+/* Keep the action and any conflict warning visible while the list scrolls.
+   At short heights let the entire panel scroll so controls never overlap. */
+@media (min-height: 480px) {
+  .ea-popup__body [data-view="review"] { flex: 1; min-height: 0; }
+}
 .ea-review-list {
   display: flex;
   flex-direction: column;
@@ -202,6 +215,9 @@ body { display: flex; flex-direction: column; }
   line-height: 1.5;
   cursor: pointer;
   max-width: 100%;
+  height: auto;
+  min-height: 24px;
+  overflow-wrap: anywhere;
 }
 @supports (color: color-mix(in srgb, red 40%, blue)) {
   .ea-chip {
@@ -252,6 +268,7 @@ body { display: flex; flex-direction: column; }
   left: 8px;
   right: auto;
   bottom: auto;
+  max-width: calc(100vw - 16px);
   z-index: 1000;
 }
 .ea-tag-menu button {
@@ -266,7 +283,8 @@ body { display: flex; flex-direction: column; }
   padding: 6px 8px;
   border-radius: var(--radius-sm);
   cursor: pointer;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .ea-tag-menu button:hover { background: var(--surface-hover); }
 .ea-tag-menu button.is-picked { opacity: 0.45; cursor: default; }

@@ -216,14 +216,6 @@ textarea.ea-input { min-height: 76px; padding: 8px 10px; line-height: var(--lead
   background: var(--accent);
   transition: width 0.4s var(--ease-out);
 }
-.ea-progress--indeterminate .ea-progress__fill {
-  width: 30%;
-  animation: ea-slide 1.4s var(--ease-inout) infinite;
-}
-@keyframes ea-slide {
-  from { transform: translateX(-100%); }
-  to { transform: translateX(434%); }
-}
 
 /* ---------- Chips ---------- */
 .ea-chip {
@@ -401,7 +393,6 @@ button.ea-chip.is-applied {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .ea-progress--indeterminate .ea-progress__fill { animation: ea-pulse 1.4s ease-in-out infinite; width: 100%; opacity: 0.4; }
   .ea-skeleton__line { animation: none; }
   .ea-shake { animation: none; }
   .ea-status--accent .ea-status__dot { animation: none; }

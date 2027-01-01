@@ -9,11 +9,13 @@ for (const [folder, batchAction, skipTags, cancel = false] of [
   ['auto', 'move', false],
   ['archive', 'tag_move', true],
   ['auto', 'tag_move', false],
-  ['auto', 'tag_move', false, true]
+  ['auto', 'tag_move', false, 'query'],
+  ['auto', 'tag_move', false, 'headers']
 ]) {
   test(`late move: ${folder}, ${batchAction}, skipTags=${skipTags}, cancel=${cancel}`, async t => {
     let dispatch;
     let moves = 0;
+    const headerReads = [];
     const queries = [];
     const writes = [];
     const tag = { key: 'classified', name: 'Classified', folder };
@@ -44,17 +46,23 @@ for (const [folder, batchAction, skipTags, cancel = false] of [
       accounts: { list: async () => [], get: async () => ({ rootFolder: { id: 'root' } }) },
       folders: {
         get: async () => ({ accountId: 'account', path: '/Classified' }),
+        getFolderCapabilities: async () => ({ canDeleteMessages: true }),
         getSubFolders: async () => [{ name: tag.name, id: 'archive' }]
       },
       messages: {
         tags: { list: async () => [
           { key: tag.key, tag: tag.name }, { key: 'processing_failed', tag: 'Processing Failed' }
         ] },
-        getFull: async () => ({ parts: [], headers: {} }),
+        getFull: async () => ({ parts: [], headers: { 'message-id': ['<sample@example.invalid>'] } }),
+        async getHeaders(id) {
+          headerReads.push(id);
+          if (cancel === 'headers') await dispatch({ type: 'ea.batch.cancel', batchId: status.batchId });
+          return { 'message-id': ['<sample@example.invalid>'] };
+        },
         async get(id) {
           if (id === 9 && moves) throw new Error('Message not found');
-          return { id, accountId: 'account', headerMessageId: 'sample@example.invalid',
-            tags: id === 10 ? ['manual'] : (writes[0]?.tags || []) };
+          return { id, folder: { accountId: 'account', id: id === 9 ? 'inbox' : 'archive' }, headerMessageId: 'sample@example.invalid',
+            tags: writes.find(w => w.id === id)?.tags || (id === 10 ? ['manual'] : []) };
         },
         async update(id, { tags }) { writes.push({ id, tags }); },
         async move() {
@@ -63,9 +71,11 @@ for (const [folder, batchAction, skipTags, cancel = false] of [
         },
         async query(filter) {
           queries.push(filter);
-          if (!moves) return { messages: [] }; // No pre-existing copy.
-          if (cancel && queries.length === 3) await dispatch({ type: 'ea.batch.cancel', batchId: status.batchId });
-          return { messages: queries.length === 2 ? [] : [{ id: 10 }] };
+          if (!moves || filter.folderId === 'inbox') return { messages: [] };
+          if (cancel === 'query' && queries.length === 5) await dispatch({ type: 'ea.batch.cancel', batchId: status.batchId });
+          return { messages: queries.length === 3 ? [] : [
+            { id: 10, folder: { id: 'archive' }, headerMessageId: 'sample@example.invalid' }
+          ] };
         }
       }
     };
@@ -77,10 +87,12 @@ for (const [folder, batchAction, skipTags, cancel = false] of [
     assert.deepEqual(status.reviewItems[0].tags, [tag.key]);
     const result = await dispatch({ type: 'ea.batch.apply', batchId: status.batchId, items: status.reviewItems });
     assert.equal(moves, 1);
-    assert.deepEqual(queries, Array(3).fill({
-      folderId: 'archive', headerMessageId: 'sample@example.invalid'
-    }));
-    assert.deepEqual([result.ok, result.moved, result.fail], [1, 1, 0]);
+    assert.deepEqual(queries, ['archive', 'inbox', 'archive', 'inbox', 'archive'].map(folderId => ({
+      folderId, headerMessageId: 'sample@example.invalid'
+    })));
+    // A pending read can still confirm a move. Neither cancellation starts a new read or write.
+    assert.deepEqual(headerReads, cancel === 'query' ? [] : [10]);
+    assert.deepEqual([result.ok, result.moved, result.fail], cancel === 'query' ? [0, 0, 1] : [1, 1, 0]);
     assert.equal(result.phase, cancel ? 'cancelled' : 'done');
     assert.deepEqual(writes, batchAction === 'tag_move' && !skipTags ? [
       { id: 9, tags: [tag.key] },
