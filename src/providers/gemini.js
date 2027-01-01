@@ -1,81 +1,26 @@
-import { buildPrompt } from '../core/analysis.js';
-import { providerSettings, SYSTEM_PROMPT, SYSTEM_PROMPT_SUMMARY } from '../core/config.js';
-import { genParams, isAbortError, parseJsonResponse, postJson, trimBaseUrl } from './utils.js';
+import { t } from '../core/i18n.js';
+import { checkFinish, createAdapter } from './adapter.js';
 
-function config(settings) {
-  const { apiKey: apiKeyField, baseUrl: baseUrlField, model: modelField } = providerSettings('gemini');
+function request({ prompt, system, classify, temperature, maxTokens }) {
   return {
-    apiKey: settings[apiKeyField],
-    baseUrl: trimBaseUrl(settings[baseUrlField]),
-    model: settings[modelField]
+    systemInstruction: { parts: [{ text: system }] },
+    contents: [{ parts: [{ text: prompt }] }],
+    generationConfig: {
+      ...(classify && { responseMimeType: 'application/json' }),
+      temperature, maxOutputTokens: maxTokens
+    }
   };
 }
 
-function checkConfig({ apiKey, baseUrl }) {
-  if (!apiKey) {
-    console.error("Gemini Error: API key is not set.");
-    return false;
-  }
-  if (!baseUrl) {
-    console.error("Gemini Error: Base URL is not set.");
-    return false;
-  }
-  return true;
+function readText(result) {
+  if (result.promptFeedback?.blockReason) throw new Error(t('providerRefused'));
+  const candidate = result.candidates?.[0];
+  checkFinish(candidate?.finishReason, ['STOP'], [
+    'SAFETY', 'RECITATION', 'BLOCKLIST', 'PROHIBITED_CONTENT', 'SPII', 'IMAGE_SAFETY', 'IMAGE_PROHIBITED_CONTENT'
+  ]);
+  const parts = candidate?.content?.parts;
+  if (!Array.isArray(parts)) return '';
+  return parts.filter(part => !part?.thought && typeof part?.text === 'string').map(part => part.text).join('');
 }
 
-function apiUrl({ baseUrl, model }) {
-  return `${baseUrl}/models/${model}:generateContent`;
-}
-
-function headers(apiKey) {
-  // Header auth keeps the key out of URLs (and therefore server logs).
-  return { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey };
-}
-
-async function analyze(settings, structuredData, customTags) {
-  const cfg = config(settings);
-  if (!checkConfig(cfg)) return null;
-
-  const prompt = buildPrompt(structuredData, customTags, settings.provider);
-  const gen = genParams(settings);
-  const generation = { responseMimeType: "application/json" };
-  if (gen.temperature !== undefined) generation.temperature = gen.temperature;
-  if (gen.maxTokens !== undefined) generation.maxOutputTokens = gen.maxTokens;
-
-  try {
-    const result = await postJson('Gemini', apiUrl(cfg), headers(cfg.apiKey), {
-      systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
-      contents: [{ parts: [{ text: prompt }] }],
-      generationConfig: generation
-    }, undefined, settings.incoming === true);
-    return parseJsonResponse('Gemini', result && result.candidates && result.candidates[0] && result.candidates[0].content && result.candidates[0].content.parts && result.candidates[0].content.parts[0] && result.candidates[0].content.parts[0].text);
-  } catch (error) {
-    if (isAbortError(error)) throw error;
-    console.error(`Gemini Error`);
-    throw error;
-  }
-}
-
-async function summarize(settings, prompt, systemPrompt = SYSTEM_PROMPT_SUMMARY) {
-  const cfg = config(settings);
-  if (!checkConfig(cfg)) return null;
-  const gen = genParams(settings);
-  const generation = {};
-  if (gen.temperature !== undefined) generation.temperature = gen.temperature;
-  if (gen.maxTokens !== undefined) generation.maxOutputTokens = gen.maxTokens;
-
-  try {
-    const result = await postJson('Gemini', apiUrl(cfg), headers(cfg.apiKey), {
-      systemInstruction: { parts: [{ text: systemPrompt }] },
-      contents: [{ parts: [{ text: prompt }] }],
-      generationConfig: generation
-    });
-    return result && result.candidates && result.candidates[0] && result.candidates[0].content && result.candidates[0].content.parts && result.candidates[0].content.parts[0] && result.candidates[0].content.parts[0].text;
-  } catch (error) {
-    if (isAbortError(error)) throw error;
-    console.error(`Gemini summarize error`);
-    throw error;
-  }
-}
-
-export const geminiAdapter = { analyze, summarize };
+export const geminiAdapter = createAdapter('gemini', request, readText);

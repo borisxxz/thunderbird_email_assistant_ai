@@ -6,9 +6,23 @@ import { findEmailParts, buildPrompt } from '../src/core/analysis.js';
 import { tagsFromAnalysis } from '../src/core/processor.js';
 import { isNewerVersion } from '../src/core/updates.js';
 import { notesFor } from '../src/core/changelog.js';
+import { LANGUAGES, MESSAGES } from '../src/core/i18n.js';
 import { icons } from '../src/ui/icons.js';
 import { DEFAULTS, SYSTEM_PROMPT_TRANSLATE, contextCharLimit } from '../src/core/config.js';
 import { PROVIDER_ENGINES } from '../src/providers/index.js';
+
+test('every selectable language defines the same messages and substitution fields', () => {
+  const keys = Object.keys(MESSAGES.en).sort();
+  const placeholders = text => (text.match(/\{\w+\}/g) || []).sort();
+  for (const { code } of LANGUAGES) {
+    const table = MESSAGES[code];
+    assert.deepEqual(Object.keys(table).sort(), keys, code);
+    for (const key of keys) {
+      assert.ok(table[key].trim(), code + ' ' + key);
+      assert.deepEqual(placeholders(table[key]), placeholders(MESSAGES.en[key]), code + ' ' + key);
+    }
+  }
+});
 
 test('extractJson handles commentary with trailing braces and escaped quotes', () => {
   const raw = 'Sure! {"ok": true, "note": "a \\"}\\" b"} trailing } text';
@@ -106,7 +120,13 @@ test('icons helper emits rect, circle, and path SVG elements properly', () => {
   }
 });
 
-test('provider adapters honor custom systemPrompt on summarize and propagate analyze errors', async () => {
+test('provider adapters honor custom systemPrompt on summarize and propagate analyze errors', async t => {
+  const before = globalThis.messenger;
+  t.after(() => { if (before) globalThis.messenger = before; else delete globalThis.messenger; });
+  globalThis.messenger = { permissions: {
+    getAll: async () => ({ origins: ['https://example.test/*', 'https://fail-test.local/*'] }),
+    contains: async () => true
+  } };
   const prevFetch = globalThis.fetch;
   const captured = [];
 

@@ -1,140 +1,84 @@
-import { PROVIDERS, providerSettings } from './config.js';
-import { trimBaseUrl } from '../providers/utils.js';
+import { t } from './i18n.js';
+import { requestConfig, requestJson } from '../providers/utils.js';
 
-async function getJson(url, headers) {
-  const resp = await fetch(url, { redirect: 'error', credentials: 'omit', method: 'GET', headers });
-  if (!resp.ok) {
-    throw new Error(`${resp.status} ${resp.statusText}`);
-  }
-  return resp.json();
-}
+const PROBE_TIMEOUT_MS = 20000;
+const MAX_MODEL_PAGES = 20;
 
-function ollamaEndpoint(baseUrl) {
-  return baseUrl.endsWith('/api/generate') ? baseUrl : `${baseUrl}/api/generate`;
-}
-
-function ollamaTagsUrl(baseUrl) {
-  return (baseUrl.endsWith('/api/generate') ? baseUrl.slice(0, -'/api/generate'.length) : baseUrl) + '/api/tags';
-}
-
-// A connection test only needs an HTTP success — custom gateways may return
-// plain text or an empty body, which is still a working connection.
-async function postOk(url, headers, body) {
-  const resp = await fetch(url, { redirect: 'error', credentials: 'omit',
-    method: 'POST',
-    headers,
-    body: JSON.stringify(body)
-  });
-  if (!resp.ok) {
-    throw new Error(`${resp.status} ${resp.statusText}`);
-  }
-  return true;
-}
-
-function connectionConfig(settings) {
-  const meta = PROVIDERS[settings.provider];
-  const { apiKey: apiKeyField, baseUrl: baseUrlField, model: modelField } = providerSettings(settings.provider);
-  return {
-    meta,
-    apiKey: settings[apiKeyField] || '',
-    baseUrl: trimBaseUrl(settings[baseUrlField]),
-    model: settings[modelField] || ''
-  };
-}
-
-function checkConfig({ meta, apiKey, baseUrl }) {
-  if (!baseUrl) throw new Error('Base URL is empty');
-  if (meta.needsApiKey && !apiKey) throw new Error('API key is empty');
-}
-
-export async function listModels(settings) {
-  const cfg = connectionConfig(settings);
-  checkConfig(cfg);
-  const { baseUrl, apiKey, meta } = cfg;
-
-  switch (cfg.meta.kind) {
-    case 'ollama': {
-      const data = await getJson(ollamaTagsUrl(baseUrl));
-      return (data.models || []).map(m => m.name);
-    }
-    case 'openai-compat':
-    case 'openai-responses': {
-      const headers = apiKey ? { 'Authorization': `Bearer ${apiKey}` } : {};
-      const data = await getJson(`${baseUrl}/models`, headers);
-      return (data.data || []).map(m => m.id).sort();
-    }
-    case 'gemini': {
-      const data = await getJson(`${baseUrl}/models?pageSize=100`, { 'x-goog-api-key': apiKey });
-      return (data.models || []).map(m => String(m.name).replace(/^models\//, ''));
-    }
-    case 'claude': {
-      const data = await getJson(`${baseUrl}/v1/models?limit=100`, {
-        'x-api-key': apiKey,
-        'anthropic-version': '2023-06-01',
-        'anthropic-dangerous-direct-browser-access': true
-      });
-      return (data.data || []).map(m => m.id);
-    }
-    default:
-      throw new Error(`Unsupported provider: ${settings.provider}`);
-  }
-}
-
-export async function testConnection(settings) {
-  const cfg = connectionConfig(settings);
-  checkConfig(cfg);
-  const { baseUrl, apiKey, model, meta } = cfg;
-
+function listEndpoint({ meta, baseUrl }) {
   switch (meta.kind) {
-    case 'ollama':
-      await postOk(ollamaEndpoint(baseUrl), { 'Content-Type': 'application/json' }, {
-        model,
-        prompt: 'ping',
-        stream: false,
-        options: { num_predict: 1 }
-      });
-      break;
-    case 'openai-responses':
-      await postOk(`${baseUrl}/responses`, {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${apiKey}`
-      }, {
-        model,
-        input: 'ping',
-        max_output_tokens: 64,
-        store: false
-      });
-      break;
-    case 'openai-compat': {
-      const headers = { 'Content-Type': 'application/json' };
-      if (apiKey) headers['Authorization'] = `Bearer ${apiKey}`;
-      await postOk(`${baseUrl}/chat/completions`, headers, {
-        model,
-        messages: [{ role: 'user', content: 'ping' }],
-        max_tokens: 1
-      });
-      break;
-    }
-    case 'gemini':
-      await postOk(`${baseUrl}/models/${model}:generateContent`,
-        { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey }, {
-          contents: [{ parts: [{ text: 'ping' }] }],
-          generationConfig: { maxOutputTokens: 1 }
-        });
-      break;
-    case 'claude':
-      await postOk(`${baseUrl}/v1/messages`, {
-        'Content-Type': 'application/json',
-        'x-api-key': apiKey,
-        'anthropic-version': '2023-06-01',
-        'anthropic-dangerous-direct-browser-access': true
-      }, {
-        model,
-        max_tokens: 1,
-        messages: [{ role: 'user', content: 'ping' }]
-      });
-      break;
-    default:
-      throw new Error(`Unsupported provider: ${settings.provider}`);
+    case 'ollama': return baseUrl.replace(/\/api\/generate$/, '') + '/api/tags';
+    case 'gemini': return baseUrl + '/models?pageSize=100';
+    case 'claude': return baseUrl + '/v1/models?limit=100';
+    default: return baseUrl + '/models';
   }
+}
+
+function nextPage(kind, data) {
+  if (kind === 'gemini' && data.nextPageToken) return ['pageToken', data.nextPageToken];
+  if (kind === 'claude' && data.has_more) return ['after_id', data.last_id];
+  return null;
+}
+
+export async function listModels(settings, signal) {
+  const { provider } = settings;
+  const config = requestConfig(settings, { listing: true });
+  const { meta: { kind }, headers } = config;
+  const first = listEndpoint(config);
+  const models = new Set();
+  const cursors = new Set();
+  const deadline = Date.now() + PROBE_TIMEOUT_MS;
+  let url = first;
+  while (true) {
+    const timeoutMs = deadline - Date.now();
+    if (timeoutMs <= 0) throw new Error(t('providerTimeout'));
+    const data = await requestJson(url, headers, { signal, timeoutMs });
+    const named = kind === 'gemini' || kind === 'ollama';
+    const items = named ? data.models : data.data;
+    if (!Array.isArray(items)) throw new Error(t('providerInvalid'));
+    for (const item of items) {
+      if (kind === 'gemini' && Array.isArray(item?.supportedGenerationMethods) &&
+        !item.supportedGenerationMethods.includes('generateContent')) continue;
+      if (provider === 'mistral' && item?.capabilities?.completion_chat === false) continue;
+      const id = named ? item?.name : item?.id;
+      if (typeof id !== 'string' || !id.trim()) continue;
+      const name = kind === 'gemini' ? id.trim().replace(/^models\//, '') : id.trim();
+      if (name) models.add(name);
+    }
+
+    // Only carry opaque cursors forward, never a URL supplied by the server.
+    const next = nextPage(kind, data);
+    if (!next) break;
+    const [key, cursor] = next;
+    if (typeof cursor !== 'string' || !cursor.trim() || cursors.has(cursor) || cursors.size >= MAX_MODEL_PAGES - 1) {
+      throw new Error(t('providerModels'));
+    }
+    cursors.add(cursor);
+    url = first + '&' + key + '=' + encodeURIComponent(cursor);
+  }
+  const names = [...models];
+  return kind === 'openai-compat' || kind === 'openai-responses' ? names.sort() : names;
+}
+
+function pingBody(kind, model) {
+  const messages = [{ role: 'user', content: 'ping' }];
+  switch (kind) {
+    case 'ollama':
+      return { model, prompt: 'ping', stream: false, options: { num_predict: 1 } };
+    case 'openai-responses':
+      return { model, input: 'ping', max_output_tokens: 64, store: false };
+    case 'openai-compat':
+    case 'claude':
+      return { model, messages, max_tokens: 1 };
+    case 'gemini':
+      return { contents: [{ parts: [{ text: 'ping' }] }], generationConfig: { maxOutputTokens: 1 } };
+    default:
+      throw new Error(t('providerInvalid'));
+  }
+}
+
+export async function testConnection(settings, signal) {
+  const { meta, model, endpoint, headers } = requestConfig(settings);
+  await requestJson(endpoint, headers, {
+    body: pingBody(meta.kind, model), signal, ping: true, timeoutMs: PROBE_TIMEOUT_MS
+  });
 }

@@ -106,6 +106,14 @@ export const PROVIDERS = {
   }
 };
 
+// Older Ollama profiles can store the complete generation endpoint.
+export function providerEndpoint(meta, baseUrl, model) {
+  const base = baseUrl.trim().replace(/\/+$/, '');
+  if (meta.kind === 'ollama' && base.endsWith('/api/generate')) return base;
+  // Models copied from the Gemini API can include the resource prefix.
+  return `${base}/${meta.endpointSuffix.replace('{model}', () => String(model || '').replace(/^models\//, ''))}`;
+}
+
 export function providerSettings(providerKey) {
   const meta = PROVIDERS[providerKey];
   return {

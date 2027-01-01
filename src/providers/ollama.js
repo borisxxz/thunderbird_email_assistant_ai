@@ -1,64 +1,20 @@
-import { buildPrompt } from '../core/analysis.js';
-import { providerSettings, DEFAULTS, SYSTEM_PROMPT_SUMMARY } from '../core/config.js';
-import { genParams, isAbortError, parseJsonResponse, postJson, trimBaseUrl } from './utils.js';
+import { checkFinish, createAdapter } from './adapter.js';
 
-function config(settings) {
-  const { baseUrl: baseUrlField, model: modelField } = providerSettings('ollama');
+function request({ model, prompt, system, classify, temperature, maxTokens }) {
   return {
-    baseUrl: trimBaseUrl(settings[baseUrlField]) || DEFAULTS.ollamaBaseUrl,
-    model: settings[modelField]
+    model,
+    prompt: classify ? prompt : `${system}\n\n${prompt}`,
+    ...(classify && { format: 'json' }),
+    stream: false,
+    ...(temperature !== undefined || maxTokens !== undefined
+      ? { options: { temperature, num_predict: maxTokens } } : {})
   };
 }
 
-function endpoint(baseUrl) {
-  // Older versions stored the full endpoint; accept both base URL and endpoint.
-  return baseUrl.endsWith('/api/generate') ? baseUrl : `${baseUrl}/api/generate`;
+function readText(result) {
+  checkFinish(result.done, [true]);
+  checkFinish(result.done_reason, ['stop']);
+  return result.response;
 }
 
-async function analyze(settings, structuredData, customTags) {
-  const { baseUrl, model } = config(settings);
-  const prompt = buildPrompt(structuredData, customTags, settings.provider);
-  const gen = genParams(settings);
-  const options = {};
-  if (gen.temperature !== undefined) options.temperature = gen.temperature;
-  if (gen.maxTokens !== undefined) options.num_predict = gen.maxTokens;
-
-  try {
-    const result = await postJson('Ollama', endpoint(baseUrl), { 'Content-Type': 'application/json' }, {
-      model,
-      prompt,
-      format: "json",
-      stream: false,
-      ...(Object.keys(options).length ? { options } : {})
-    }, undefined, settings.incoming === true);
-    return parseJsonResponse('Ollama', result.response);
-  } catch (error) {
-    if (isAbortError(error)) throw error;
-    console.error(`Ollama Error`);
-    throw error;
-  }
-}
-
-async function summarize(settings, prompt, systemPrompt = SYSTEM_PROMPT_SUMMARY) {
-  const { baseUrl, model } = config(settings);
-  const gen = genParams(settings);
-  const options = {};
-  if (gen.temperature !== undefined) options.temperature = gen.temperature;
-  if (gen.maxTokens !== undefined) options.num_predict = gen.maxTokens;
-
-  try {
-    const result = await postJson('Ollama', endpoint(baseUrl), { 'Content-Type': 'application/json' }, {
-      model,
-      prompt: `${systemPrompt}\n\n${prompt}`,
-      stream: false,
-      ...(Object.keys(options).length ? { options } : {})
-    });
-    return result.response;
-  } catch (error) {
-    if (isAbortError(error)) throw error;
-    console.error(`Ollama summarize error`);
-    throw error;
-  }
-}
-
-export const ollamaAdapter = { analyze, summarize };
+export const ollamaAdapter = createAdapter('ollama', request, readText);

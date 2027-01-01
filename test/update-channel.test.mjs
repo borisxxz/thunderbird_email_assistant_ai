@@ -9,6 +9,14 @@ const manifest = JSON.parse(read('manifest.json'));
 const cnb = JSON.parse(read('updates-cnb.json'));
 const gecko = manifest.browser_specific_settings.gecko;
 
+test('development builds request HTTP and HTTPS only as optional host permissions', () => {
+  assert.deepEqual(manifest.permissions, [
+    'messagesRead', 'messagesUpdate', 'messagesMove', 'accountsRead', 'accountsFolders',
+    'storage', 'notifications', 'messagesTags', 'messagesTagsList', 'mailTabs'
+  ]);
+  assert.deepEqual(manifest.optional_permissions, ['http://*/*', 'https://*/*']);
+});
+
 test('CNB advertises this release or its verified predecessor with matching identity and filename', () => {
   assert.equal(manifest.homepage_url, 'https://github.com/borisxxz/' + repo);
   assert.equal(gecko.update_url, manifest.homepage_url + '/releases/latest/download/updates.json');

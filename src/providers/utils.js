@@ -1,4 +1,6 @@
-import { accessFor } from '../core/automation.js';
+import { providerEndpoint, providerSettings } from '../core/config.js';
+import { requireHostAccess } from '../core/host-access.js';
+import { t } from '../core/i18n.js';
 
 // Extract a JSON object by scanning for balanced braces while respecting
 // strings and escapes. Greedy first-{/last-} slicing breaks when the model
@@ -31,6 +33,31 @@ export function trimBaseUrl(url) {
   return (url || '').trim().replace(/\/+$/, '');
 }
 
+// Use the same credentials, endpoint and authentication scheme for model
+// discovery, the settings page ping, and requests containing mail.
+export function requestConfig(settings, { provider = settings.provider, listing = false } = {}) {
+  const fields = providerSettings(provider);
+  const { meta } = fields;
+  const baseUrl = trimBaseUrl(settings[fields.baseUrl]);
+  const model = (settings[fields.model] || '').trim();
+  const apiKey = (settings[fields.apiKey] || '').trim();
+  if (!meta || !baseUrl) throw new Error(t('baseUrlInvalid'));
+  if (meta.needsApiKey && !apiKey) throw new Error(t('apiKeyRequired'));
+  if (!listing && (!model || (meta.kind === 'gemini' && model === 'models/'))) throw new Error(t('modelRequired'));
+
+  const headers = { Accept: 'application/json' };
+  if (meta.kind === 'gemini') {
+    headers['x-goog-api-key'] = apiKey;
+  } else if (meta.kind === 'claude') {
+    headers['x-api-key'] = apiKey;
+    headers['anthropic-version'] = '2023-06-01';
+    headers['anthropic-dangerous-direct-browser-access'] = 'true';
+  } else if (meta.kind !== 'ollama' && apiKey) {
+    headers.Authorization = `Bearer ${apiKey}`;
+  }
+  return { meta, baseUrl, model, headers, endpoint: providerEndpoint(meta, baseUrl, model) };
+}
+
 // Map the user's advanced settings onto the protocol-specific request fields.
 // temperature/maxTokens are null when unset ("use provider default").
 export function genParams(settings) {
@@ -46,12 +73,17 @@ export function genParams(settings) {
   return out;
 }
 
-export function parseJsonResponse(label, rawText) {
-  if (!rawText) return null;
+export function parseJsonResponse(_label, rawText) {
+  if (typeof rawText !== 'string' || !rawText.trim()) return null;
   try {
-    return JSON.parse(extractJson(rawText));
-  } catch (error) {
-    console.error(`${label} Error: could not parse JSON response.`);
+    // Allow Markdown fences and commentary, but never take the first
+    // object out of an array or choose between contradictory answers.
+    const start = rawText.indexOf('{');
+    if (start < 0 || rawText.slice(0, start).includes('[')) return null;
+    const json = extractJson(rawText);
+    if (rawText.includes('{', start + json.length)) return null;
+    return JSON.parse(json);
+  } catch {
     return null;
   }
 }
@@ -64,45 +96,100 @@ export function isAbortError(error) {
 // want cancellation without a timeout can pass Infinity.
 export const LLM_TIMEOUT_MS = 120000;
 
-export async function postJson(label, url, headers, body, timeoutMs = LLM_TIMEOUT_MS, detached = false) {
-  const controller = new AbortController();
-  // Capture the controller that this request registered on. armAbort() may
-  // replace the module-level one while the request is in flight; the listener
-  // must still be attached to (and removed from) the original signal.
-  const sourceAbort = detached ? null : currentAbort;
-  // Forward the source signal's reason (an AbortError DOMException), not the
-  // Event object: fetch rejects with signal.reason, and providers detect
-  // cancellation via error.name === 'AbortError'.
-  const relay = () => {
-    const reason = sourceAbort && sourceAbort.signal.reason;
-    controller.abort(reason);
-  };
-  if (sourceAbort && sourceAbort.signal.aborted) relay();
-  else if (sourceAbort) sourceAbort.signal.addEventListener('abort', relay, { once: true });
-  let timer = null;
-  if (Number.isFinite(timeoutMs)) {
-    timer = setTimeout(() => controller.abort(new Error(`${label} request timed out (${timeoutMs / 1000}s)`)), timeoutMs);
+// Do not display server-controlled status text, error bodies or parser
+// exceptions. They can contain the submitted key or portions of an email.
+const HTTP_REASONS = {
+  400: 'Bad Request', 401: 'Unauthorized', 403: 'Forbidden', 404: 'Not Found',
+  408: 'Request Timeout', 429: 'Too Many Requests', 500: 'Internal Server Error',
+  502: 'Bad Gateway', 503: 'Service Unavailable', 504: 'Gateway Timeout'
+};
+
+async function readResponse(response, ping) {
+  if (!response.ok) {
+    const { status } = response;
+    const reason = HTTP_REASONS[status] || '';
+    const hint = status === 401 || status === 403 ? t('providerAccess')
+      : status === 429 ? t('providerBusy') : '';
+    throw new Error(`HTTP ${status} ${reason} ${hint}`.trim());
   }
-  let response;
+
+  let data;
   try {
-    if (globalThis.messenger?.permissions && !await messenger.permissions.contains(accessFor(url))) {
-      throw new Error('Host access required. Open settings and save the provider again.');
+    if (ping && response.text) {
+      // Local gateways sometimes acknowledge a ping with empty or plain text.
+      // A one-token test may also legitimately end due to the output limit.
+      const raw = (await response.text()).trim();
+      if (!raw) return true;
+      if (!'{[<'.includes(raw[0]) && !/json/i.test(response.headers?.get('content-type'))) return true;
+      data = JSON.parse(raw);
+    } else {
+      data = await response.json();
     }
-    response = await fetch(url, { redirect: 'error', credentials: 'omit', method: 'POST', headers, body: JSON.stringify(body), signal: controller.signal });
   } catch (error) {
-    // Batch cancel must stay distinguishable from a provider failure.
-    if (isAbortError(error) && !(sourceAbort && sourceAbort.signal.aborted)) {
-      throw new Error(`${label} request timed out`);
-    }
+    if (error.name === 'AbortError') throw error;
+    throw new Error(t('providerInvalid'));
+  }
+  if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error(t('providerInvalid'));
+  if (data.error || data.type === 'error' || data.status === 'failed') throw new Error(t('providerFailed'));
+  return data;
+}
+
+export async function requestJson(url, headers, { body, ping = false, signal: source, canSend, timeoutMs = LLM_TIMEOUT_MS }) {
+  const controller = new AbortController();
+  const { signal } = controller;
+  const relay = () => controller.abort(source.reason);
+  if (source?.aborted) relay();
+  else source?.addEventListener('abort', relay, { once: true });
+
+  // In a throttled window a body can resolve after the deadline but before
+  // the timer callback. Check elapsed time at each asynchronous boundary.
+  const deadline = Number.isFinite(timeoutMs) ? Date.now() + timeoutMs : Infinity;
+  const expire = () => controller.abort(new Error(t('providerTimeout')));
+  const check = () => {
+    if (!signal.aborted && Date.now() >= deadline) expire();
+    signal.throwIfAborted();
+  };
+  let timer;
+  function schedule(remaining) {
+    // Recalculate long waits against the same deadline when the window wakes.
+    if (remaining > 30000) timer = setTimeout(() => schedule(deadline - Date.now()), 30000);
+    else if (remaining > 0) timer = setTimeout(expire, remaining);
+    else expire();
+  }
+  if (Number.isFinite(timeoutMs)) schedule(timeoutMs);
+  try {
+    check();
+    await requireHostAccess(url);
+    check();
+    // Host permissions do not distinguish ports, models or credentials.
+    if (canSend && !await canSend()) throw new DOMException('Request cancelled', 'AbortError');
+    check();
+    const request = body === undefined ? { method: 'GET', headers } : {
+      method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+    };
+    const response = await fetch(url, { redirect: 'error', credentials: 'omit', ...request, signal });
+    check();
+    const result = await readResponse(response, ping);
+    check();
+    return result;
+  } catch (error) {
+    // Fetch and body readers may differ in how they surface an abort.
+    // Preserve the original reason, including timeout vs. user cancellation.
+    check();
+    if (error instanceof TypeError || error.name === 'NetworkError') throw new Error(t('testHint'));
     throw error;
   } finally {
-    if (timer) clearTimeout(timer);
-    if (sourceAbort) sourceAbort.signal.removeEventListener('abort', relay);
+    clearTimeout(timer);
+    source?.removeEventListener('abort', relay);
   }
-  if (!response.ok) {
-    throw new Error(`API request failed: ${response.status} ${response.statusText}`);
-  }
-  return response.json();
+}
+
+export function postJson(_label, url, headers, body, timeoutMs = LLM_TIMEOUT_MS, requestGuard = null) {
+  return requestJson(url, headers, {
+    body, timeoutMs: requestGuard?.timeoutMs ?? timeoutMs,
+    signal: requestGuard ? requestGuard.signal : currentAbort?.signal,
+    canSend: requestGuard?.canSend
+  });
 }
 
 // Abort plumbing: lets the batch cancel button kill in-flight LLM requests
