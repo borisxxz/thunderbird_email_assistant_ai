@@ -24,7 +24,8 @@
   ],
   "optional_permissions": [
     "http://*/*",
-    "https://*/*"
+    "https://*/*",
+    "compose"
   ],
   "background": {
     "page": "background.html"

@@ -7,20 +7,20 @@ export function findEmailParts(parts) {
   const attachments = [];
 
   function recurse(part) {
+    // Thunderbird sets name (possibly empty) on attachment parts. Stop
+    // before recursing so an attached message cannot become the reply body.
+    if (part.isAttachment || typeof part.name === 'string') {
+      attachments.push({ name: part.name, mimeType: part.contentType, size: part.size });
+      return;
+    }
     if (part.parts) {
       part.parts.forEach(recurse);
       return;
     }
-    if (part.contentType === 'text/plain' && !part.isAttachment && part.body) {
+    if (part.contentType === 'text/plain' && part.body) {
       textBody = textBody ? `${textBody}\n${part.body}` : part.body;
-    } else if (part.contentType === 'text/html' && !part.isAttachment && part.body) {
+    } else if (part.contentType === 'text/html' && part.body) {
       htmlBody = htmlBody ? `${htmlBody}\n${part.body}` : part.body;
-    } else if (part.isAttachment || part.name) {
-      attachments.push({
-        name: part.name,
-        mimeType: part.contentType,
-        size: part.size
-      });
     }
   }
 

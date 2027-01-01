@@ -2,7 +2,7 @@ import { DEFAULTS } from './config.js';
 import { findEmailParts } from './analysis.js';
 import { PROVIDER_ENGINES } from '../providers/index.js';
 
-const SUMMARY_BODY_CHAR_LIMIT = 24000;
+export const SUMMARY_BODY_CHAR_LIMIT = 24000;
 
 export function summaryBody(body) {
   return body.length > SUMMARY_BODY_CHAR_LIMIT

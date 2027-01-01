@@ -440,7 +440,8 @@ function renderProviderPanel(keepDraft = false) {
     details.open = !!previous?.querySelector('.ea-details:not(.ea-advanced)')?.open;
     const summary = el('summary', null, t('ollamaHelpLink'));
     const p = el('p', null, t('ollamaHelpBody'));
-    details.append(summary, p);
+    const origin = messenger.runtime.getURL('').replace(/\/$/, '');
+    details.append(summary, p, el('div', 'ea-code', origin));
     form.appendChild(details);
   } else {
     const privacy = el('div', 'ea-note ea-note--privacy');

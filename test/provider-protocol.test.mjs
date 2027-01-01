@@ -5,10 +5,12 @@ import { once } from 'node:events';
 
 import { listModels, testConnection } from '../src/core/connection.js';
 import { SYSTEM_PROMPT, SYSTEM_PROMPT_SUMMARY, SYSTEM_PROMPT_TRANSLATE } from '../src/core/config.js';
+import { buildReplyPrompt, REPLY_SYSTEM } from '../src/core/reply.js';
 import { PROVIDER_ENGINES } from '../src/providers/index.js';
 import { armAbort, triggerAbort } from '../src/providers/utils.js';
 
 const mail = { headers: { subject: ['Synthetic'] }, body: 'Local fixture', attachments: [] };
+const replyPrompt = buildReplyPrompt(mail.body, { tone: 'formal', language: 'en', instructions: 'Ask for a date.' });
 const tags = [{ key: 'work', prompt: 'Work mail' }];
 const answer = '{"work":true}';
 const model = 'test-v1';
@@ -87,6 +89,7 @@ for (const provider of providers) {
     await assert.rejects(engine.analyze(config, mail, tags), /incomplete|limit/i);
     await assert.rejects(engine.summarize(config, 'summary'), /incomplete|limit/i);
     await assert.rejects(engine.summarize(config, 'translation', SYSTEM_PROMPT_TRANSLATE), /incomplete|limit/i);
+    await assert.rejects(engine.summarize(config, replyPrompt, REPLY_SYSTEM), /incomplete|limit/i);
   });
 }
 
@@ -189,10 +192,12 @@ function examples(provider) {
 function assertWireBody(provider, body, task) {
   const ping = task === 'ping';
   const classify = task === 'classify';
-  const system = { classify: SYSTEM_PROMPT, summary: SYSTEM_PROMPT_SUMMARY, translation: SYSTEM_PROMPT_TRANSLATE }[task];
+  const system = {
+    classify: SYSTEM_PROMPT, summary: SYSTEM_PROMPT_SUMMARY, translation: SYSTEM_PROMPT_TRANSLATE, reply: REPLY_SYSTEM
+  }[task];
   const prompt = {
     ping: 'ping', classify: /Local fixture[\s\S]+work: \(boolean\) Work mail/,
-    summary: 'Summarize this.', translation: 'Translate this.'
+    summary: 'Summarize this.', translation: 'Translate this.', reply: replyPrompt
   }[task];
   const checkPrompt = value => classify ? assert.match(value, prompt) : assert.equal(value, prompt);
   if (provider !== 'gemini') assert.equal(body.model, model);
@@ -232,11 +237,12 @@ function assertWireBody(provider, body, task) {
 }
 
 for (const provider of providers) {
-  test(provider + ' end-to-end loopback requests and final text for all five operations', async t => {
+  test(provider + ' end-to-end loopback requests and final text for all six operations', async t => {
     const { paths, pages, endpoint } = examples(provider);
     const { base, requests } = await serverFor(t, [
       ...pages, incomplete(provider), output(provider, answer),
-      output(provider, 'Summary\n\nSecond.'), output(provider, '翻译\n第二行')
+      output(provider, 'Summary\n\nSecond.'), output(provider, '翻译\n第二行'),
+      output(provider, 'Thank you.\n\nWhich day works?')
     ]);
     const config = settings(provider, provider === 'ollama' ? base + endpoint : base);
     if (provider === 'gemini') config.geminiModel = 'models/' + model;
@@ -246,7 +252,8 @@ for (const provider of providers) {
     assert.deepEqual(await engine.analyze(config, mail, tags), { work: true });
     assert.equal(await engine.summarize(config, 'Summarize this.'), 'Summary\n\nSecond.');
     assert.equal(await engine.summarize(config, 'Translate this.', SYSTEM_PROMPT_TRANSLATE), '翻译\n第二行');
-    assert.equal(requests.length, paths.length + 4);
+    assert.equal(await engine.summarize(config, replyPrompt, REPLY_SYSTEM), 'Thank you.\n\nWhich day works?');
+    assert.equal(requests.length, paths.length + 5);
     for (const [i, req] of requests.entries()) {
       const { headers, method, body, path } = req;
       assert.equal(path, '/local' + (paths[i] ?? endpoint));
@@ -264,7 +271,7 @@ for (const provider of providers) {
       } else {
         assert.equal(method, 'POST');
         assert.equal(headers['content-type'], 'application/json');
-        assertWireBody(provider, body, ['ping', 'classify', 'summary', 'translation'][i - paths.length]);
+        assertWireBody(provider, body, ['ping', 'classify', 'summary', 'translation', 'reply'][i - paths.length]);
       }
     }
   });

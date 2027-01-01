@@ -121,6 +121,27 @@ test('an HTML attachment cannot replace a plain message body', () => {
   });
 });
 
+test('attachment subtrees, named text attachments and unnamed attachments stay out of the original body', () => {
+  const { body, attachments } = findEmailParts([{
+    contentType: 'multipart/mixed',
+    parts: [
+      { contentType: 'text/plain', body: 'main message' },
+      { contentType: 'message/rfc822', name: 'forwarded.eml', parts: [
+        { contentType: 'text/html', body: '<p>secondary message</p>' }
+      ] },
+      { contentType: 'text/plain', name: 'note.txt', body: 'private note' },
+      { contentType: 'message/rfc822', name: '', parts: [
+        { contentType: 'text/plain', body: 'unnamed attachment' }
+      ] },
+      { contentType: 'multipart/mixed', isAttachment: true, parts: [
+        { contentType: 'text/plain', body: 'attached text' }
+      ] }
+    ]
+  }]);
+  assert.equal(body, 'main message');
+  assert.deepEqual(attachments.map(a => a.name), ['forwarded.eml', 'note.txt', '', undefined]);
+});
+
 test('buildPrompt preserves $-patterns, avoids expanding tag placeholders, and trims for Ollama budget', () => {
   const tags = [{ key: 'is_bill', prompt: 'Inspect {body} for $& prices' }];
   const prompt = buildPrompt(

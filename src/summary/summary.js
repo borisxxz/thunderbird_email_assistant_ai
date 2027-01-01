@@ -2,10 +2,11 @@ import { DEFAULTS, SYSTEM_PROMPT_TRANSLATE, providerSettings } from '../core/con
 import { accessFor } from '../core/automation.js';
 import { findEmailParts } from '../core/analysis.js';
 import { tagsFromAnalysis } from '../core/processor.js';
-import { buildSummaryPrompt, summaryBody } from '../core/summary.js';
+import { buildSummaryPrompt, summaryBody, SUMMARY_BODY_CHAR_LIMIT } from '../core/summary.js';
 import { PROVIDER_ENGINES } from '../providers/index.js';
 import { getLanguage, LANGUAGES, t } from '../core/i18n.js';
 import { icons } from '../ui/icons.js';
+import { createReplyView } from './reply.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -17,6 +18,17 @@ let emailBody = '';
 let session = null;
 let copyTimer;
 let currentLang = 'en';
+let sourceNote = '';
+let translatedLanguage = '';
+let translating = false;
+let view = 'overview';
+const views = {
+  overview: ['sum-overview-btn', 'sum-overview'],
+  translation: ['sum-translate', 'sum-translation'],
+  reply: ['reply-tab', 'reply-panel']
+};
+const reply = createReplyView(Number(messageId), () => ({ session, body: emailBody }));
+globalThis.addEventListener?.('pagehide', () => session?.controller.abort(), { once: true });
 
 // A window may outlive a change of gateway, model or credentials. A change
 // followed by a restore must also invalidate this window's pending requests.
@@ -77,10 +89,44 @@ async function readSession() {
   };
 }
 
+function updateViews() {
+  const hasBody = !!emailBody.trim();
+  // A failed retry can lose access to the model or message. Keep any
+  // existing draft reachable for editing and copying, even in that case.
+  const showTools = hasBody || reply.hasDraft();
+  $('sum-title').hidden = showTools;
+  $('sum-tools').hidden = !showTools;
+  $('sum-translate-block').hidden = !hasBody;
+  $('sum-source-note').textContent = sourceNote ? t(sourceNote) : '';
+  $('sum-source-note').hidden = !sourceNote;
+  $('sum-translate').textContent = t(sourceNote === 'summaryShortened' ? 'translateExcerpt' : 'translateBtn');
+  for (const [name, [button, panel]] of Object.entries(views)) {
+    $(button).setAttribute('aria-pressed', String(name === view));
+    $(panel).hidden = name !== view;
+  }
+  const label = showTools ? views[view][0] : 'sum-title';
+  document.title = $(label).textContent;
+  $('sum-body').setAttribute('aria-labelledby', label);
+  const busy = view === 'overview' ? $('sum-body').dataset.phase === 'loading'
+    : view === 'translation' && translating;
+  $('sum-body').setAttribute('aria-busy', String(busy));
+  $('sum-copy').hidden = view !== 'overview';
+  $('sum-translate-again').hidden = view !== 'translation';
+  $('sum-translate-again').disabled = translating;
+  reply.update();
+}
+
+function showView(next) {
+  if (view !== next) $('sum-body').scrollTop = 0;
+  view = next;
+  updateViews();
+}
+
 function applyTexts() {
   document.documentElement.lang = currentLang === 'zh-CN' ? 'zh-CN' : 'en';
-  document.title = t('summaryTitle');
   $('sum-title').textContent = t('summaryTitle');
+  $('sum-tools').setAttribute('aria-label', t('messageTools'));
+  $('sum-overview-btn').textContent = t('summaryTitle');
   $('sum-from-label').textContent = t('from') + ':';
   $('sum-loading-hint').textContent = t('summaryLoadingHint');
   $('sum-error-title').textContent = t('summaryFailedTitle');
@@ -88,15 +134,17 @@ function applyTexts() {
   $('sum-settings').textContent = t('openSettings');
   $('sum-tags-title').textContent = t('suggestedTags');
   if (!copyTimer) $('sum-copy-label').textContent = t('copySummary');
-  $('sum-translate').textContent = t('translateBtn');
+  $('sum-translate-again').textContent = t('translateAgain');
   $('sum-close').setAttribute('aria-label', t('close'));
+  reply.applyTexts();
+  updateViews();
 }
 
 function setPhase(phase) {
   $('sum-body').dataset.phase = phase;
-  $('sum-body').setAttribute('aria-busy', String(phase === 'loading'));
   $('sum-copy').disabled = phase !== 'success';
   $('sum-retry').disabled = phase !== 'error';
+  updateViews();
 }
 
 function parseFromHeader(value) {
@@ -202,22 +250,23 @@ function renderSuccess() {
     wrap.appendChild(p);
   }
   renderChips();
-  $('sum-translate-block').hidden = !emailBody.trim();
   setPhase('success');
 }
 
-async function doTranslate() {
-  const btn = $('sum-translate');
-  if (btn.disabled || !emailBody.trim() || !session) return;
+async function doTranslate(refresh = false) {
+  if (!emailBody.trim() || !session) return;
+  showView('translation');
+  if (translating || (!refresh && translatedLanguage === currentLang)) return;
   const run = session;
-  const box = $('sum-translation');
+  const language = currentLang;
   const text = $('sum-translation-text');
-  box.hidden = false;
+  translatedLanguage = '';
+  translating = true;
   text.textContent = t('translating');
-  btn.disabled = true;
+  updateViews();
   try {
     await run.check();
-    const langName = currentLang === 'zh-CN' ? 'Simplified Chinese (简体中文)' : 'English';
+    const langName = language === 'zh-CN' ? 'Simplified Chinese (简体中文)' : 'English';
     const prompt = [
       `Translate the following email into ${langName}.`,
       'Output ONLY the translation itself — no summary, no commentary, no quotes.',
@@ -229,20 +278,33 @@ async function doTranslate() {
     ].join('\n');
     const result = await run.engine.summarize(run.request(120000), prompt, SYSTEM_PROMPT_TRANSLATE);
     await run.check();
-    if (typeof result !== 'string' || !result.trim()) throw new Error(t('translationEmpty'));
+    if (run !== session) return;
+    if (typeof result !== 'string' || !result.trim()) {
+      text.textContent = t('translationEmpty');
+      return;
+    }
     text.textContent = result;
-  } catch (err) {
-    text.textContent = run.controller.signal.aborted ? t('translationChanged')
-      : `${t('translateFailed')} — ${String(err.message || err)}`;
+    translatedLanguage = language;
+  } catch {
+    if (run === session) text.textContent = t(run.controller.signal.aborted ? 'translationChanged' : 'translateFailed');
   } finally {
-    btn.disabled = false;
+    if (run === session) {
+      translating = false;
+      updateViews();
+    }
   }
 }
 
 async function runSummary() {
-  setPhase('loading');
   session?.controller.abort();
   session = null;
+  emailBody = '';
+  sourceNote = '';
+  translatedLanguage = '';
+  translating = false;
+  $('sum-translation-text').textContent = '';
+  showView('overview');
+  setPhase('loading');
 
   try {
     session = await readSession();
@@ -251,6 +313,9 @@ async function runSummary() {
     showHeader(full.headers.subject?.[0], full.headers.from?.[0]);
     const { body, attachments } = findEmailParts(full.parts);
     emailBody = summaryBody(body);
+    sourceNote = !body.trim() ? 'summaryNoBody' : body.length > SUMMARY_BODY_CHAR_LIMIT ? 'summaryShortened' : '';
+    // The original body is enough for both tools, even if the summary fails.
+    updateViews();
     customTags = settings.customTags;
     const langName = currentLang === 'zh-CN' ? 'Chinese (中文)' : 'English';
     const prompt = buildSummaryPrompt(full.headers, body, attachments, langName);
@@ -288,7 +353,12 @@ document.addEventListener('DOMContentLoaded', async () => {
 $('sum-retry').addEventListener('click', () => {
   if (!$('sum-retry').disabled) return runSummary();
 });
-$('sum-translate').addEventListener('click', doTranslate);
+$('sum-overview-btn').addEventListener('click', () => showView('overview'));
+$('sum-translate').addEventListener('click', () => doTranslate());
+$('sum-translate-again').addEventListener('click', () => doTranslate(true));
+$('reply-tab').addEventListener('click', () => {
+  if (emailBody.trim() || reply.hasDraft()) showView('reply');
+});
 $('sum-settings').addEventListener('click', () => messenger.runtime.openOptionsPage());
 $('sum-close').addEventListener('click', () => window.close());
 

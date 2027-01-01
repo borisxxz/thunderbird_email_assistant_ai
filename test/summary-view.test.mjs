@@ -1,11 +1,13 @@
 ﻿import test from 'node:test';
 import assert from 'node:assert/strict';
 import { PROVIDER_ENGINES } from '../src/providers/index.js';
+import { REPLY_SYSTEM } from '../src/core/reply.js';
 
 function element() {
   return {
     style: {}, dataset: {}, children: [], attrs: {}, events: {},
-    classList: { add() {}, remove() {} },
+    classList: { add() {}, remove() {}, toggle() {} },
+    value: '', disabled: false, hidden: false, focus() {}, scrollIntoView() {},
     addEventListener(key, fn) { this.events[key] = fn; },
     setAttribute(key, value) { this.attrs[key] = value; },
     getAttribute(key) { return this.attrs[key]; },
@@ -14,9 +16,13 @@ function element() {
   };
 }
 
-async function fixture(t, { body = 'message', summary = 'summary', initial, onSummary, onAnalyze, onRead } = {}) {
+async function fixture(t, { body = 'message', summary = 'summary', initial, onSummary, onAnalyze, onRead, pending = false } = {}) {
   const nodes = {};
   const get = key => nodes[key] ??= element();
+  get('reply-tone').value = 'concise';
+  get('reply-language').value = 'original';
+  get('reply-settings').open = true;
+  get('reply-panel').hidden = true;
   const document = Object.assign(element(), {
     documentElement: {}, createElement: element, createElementNS: element,
     createTextNode: text => ({ textContent: text }), getElementById: get
@@ -32,7 +38,7 @@ async function fixture(t, { body = 'message', summary = 'summary', initial, onSu
   const reads = [];
   const messenger = {
     runtime: { sendMessage: async () => {} },
-    permissions: { onRemoved: watch('removed') },
+    permissions: { onRemoved: watch('removed'), contains: async () => true },
     storage: {
       onChanged: watch('changed'),
       local: { get: async defaults => {
@@ -63,15 +69,18 @@ async function fixture(t, { body = 'message', summary = 'summary', initial, onSu
     globalThis[key] = value;
   }
   await import(`../src/summary/summary.js?case=${encodeURIComponent(t.name)}`);
-  await document.events.DOMContentLoaded();
+  const complete = document.events.DOMContentLoaded();
+  if (!pending) await complete;
   await new Promise(resolve => setImmediate(resolve));
-  return { get, state, prompts, reads, watches, analyze, summarize, writes, messenger, chip: get('sum-chips').children[0] };
+  return { get, state, prompts, reads, watches, analyze, summarize, writes, messenger, chip: get('sum-chips').children[0], complete };
 }
 
 test('summary displays plain text and bounds the summary, suggestions and translation inputs', async t => {
   const { get, prompts, analyze } = await fixture(t, { body: 'x'.repeat(32000) + 'omit-this', summary: 'A\nB\n\n<script>unsafe</script>' });
   assert.equal(get('sum-body').dataset.phase, 'success');
   assert.equal(get('sum-body').attrs['aria-busy'], 'false');
+  assert.match(get('sum-source-note').textContent, /24,000/);
+  assert.equal(get('sum-translate').textContent, 'Translate excerpt');
   assert.deepEqual(get('sum-text').children.map(n => n.textContent), ['A\nB', '<script>unsafe</script>']);
   await get('sum-translate').events.click();
   assert.equal(get('sum-translation-text').textContent, 'translated');
@@ -96,9 +105,16 @@ test('summary tag remapping never writes an unrelated tag and allows retry', asy
   assert.equal(get('sum-tag-error').hidden, true);
 });
 
-test('summary avoids a dead translate control when the source body is empty', async t => {
-  const { get } = await fixture(t, { body: '' });
+test('summary explains why both tools are unavailable without a readable body', async t => {
+  const { get, prompts } = await fixture(t, { body: '' });
   assert.equal(get('sum-translate-block').hidden, true);
+  assert.equal(get('sum-tools').hidden, true);
+  assert.match(get('sum-source-note').textContent, /No readable/);
+  await get('reply-tab').events.click();
+  await get('reply-generate').events.click();
+  await get('sum-translate').events.click();
+  assert.equal(get('reply-panel').hidden, true);
+  assert.equal(prompts.length, 1);
 });
 
 test('blank summary responses skip the secondary model call', async t => {
@@ -241,4 +257,233 @@ test('an open summary changes the target of future translations without regenera
   await get('sum-translate').events.click();
   assert.match(prompts[1], /Simplified Chinese/);
   assert.equal(analyze.mock.callCount(), 1);
+});
+
+test('reply and translation can use the original message while the summary is still pending', async t => {
+  const wait = Promise.withResolvers();
+  const { get, prompts, complete } = await fixture(t, {
+    pending: true, body: 'First paragraph\n\nSecond paragraph',
+    onSummary: ({ step }) => [wait.promise, 'translated body', 'reply body'][step - 1]
+  });
+  assert.equal(get('sum-body').dataset.phase, 'loading');
+  assert.equal(get('sum-tools').hidden, false);
+  assert.equal(get('sum-source-note').hidden, true);
+  await get('sum-translate').events.click();
+  assert.match(prompts[1], /First paragraph\n\nSecond paragraph/);
+  assert.equal(get('sum-translation-text').textContent, 'translated body');
+  assert.equal(get('sum-body').attrs['aria-busy'], 'false');
+  await get('reply-tab').events.click();
+  assert.equal(get('reply-tab').attrs['aria-pressed'], 'true');
+  assert.equal(get('reply-actions').hidden, false);
+  assert.equal(get('sum-copy').hidden, true);
+  assert.equal(prompts.length, 2);
+  await get('reply-generate').events.click();
+  wait.resolve('summary');
+  await complete;
+  assert.equal(get('sum-body').dataset.phase, 'success');
+  assert.equal(get('reply-panel').hidden, false);
+  assert.equal(get('reply-draft').value, 'reply body');
+  await get('sum-translate').events.click();
+  assert.equal(get('sum-translation-text').textContent, 'translated body');
+  assert.equal(prompts.length, 3);
+});
+
+test('failed summaries do not block translation, revisiting a translation costs no extra request', async t => {
+  const { get, prompts } = await fixture(t, { summary: '' });
+  assert.equal(get('sum-body').dataset.phase, 'error');
+  await get('sum-translate').events.click();
+  assert.equal(get('sum-translation-text').textContent, 'translated');
+  await get('sum-overview-btn').events.click();
+  assert.equal(get('sum-translation').hidden, true);
+  assert.equal(get('sum-retry').disabled, false);
+  await get('sum-translate').events.click();
+  assert.equal(prompts.length, 2);
+  await get('sum-translate-again').events.click();
+  assert.equal(prompts.length, 3);
+});
+
+test('draft language follows the current sender, unless the user chose a language', async t => {
+  const body = '¿Podemos reunirnos el martes?\n\n> Previous message in English';
+  const { get, messenger, prompts } = await fixture(t, { body });
+  const identify = t.mock.fn(async () => ({ isReliable: true, languages: [{ language: 'es', percentage: 99 }] }));
+  messenger.i18n = { detectLanguage: identify };
+  await get('reply-tab').events.click();
+  get('reply-instructions').value = '请询问具体时间。';
+  assert.equal(identify.mock.callCount(), 0);
+  await get('reply-generate').events.click();
+  assert.deepEqual(identify.mock.calls[0].arguments, ['¿Podemos reunirnos el martes?']);
+  assert.match(prompts[1], /Write in Spanish\.$/);
+  get('reply-language').value = 'en';
+  await get('reply-generate').events.click();
+  assert.equal(identify.mock.callCount(), 1);
+  assert.match(prompts[2], /Write in English\.$/);
+});
+
+test('changing the model during language detection stops the draft before the request', async t => {
+  const wait = Promise.withResolvers();
+  const { get, messenger, prompts, watches } = await fixture(t);
+  messenger.i18n = { detectLanguage: () => wait.promise };
+  await get('reply-tab').events.click();
+  const pending = get('reply-generate').events.click();
+  watches.changed({ customModel: { oldValue: 'demo', newValue: 'changed' } }, 'local');
+  wait.resolve({ isReliable: true, languages: [{ language: 'en', percentage: 100 }] });
+  await pending;
+  assert.equal(prompts.length, 1);
+  assert.equal(get('reply-draft').value, '');
+  assert.match(get('reply-status').textContent, /access changed/);
+});
+
+test('generation is explicit, bounded, uses native text controls and sends no summary, tags or headers', async t => {
+  const body = 'x'.repeat(24000) + 'excluded';
+  const { get, prompts, summarize, messenger, writes } = await fixture(t, {
+    body, summary: 'model summary',
+    onSummary: ({ step }) => step === 1 ? 'model summary' : '  <b>literal</b>\nHello!  '
+  });
+  messenger.permissions.request = t.mock.fn();
+  await get('reply-tab').events.click();
+  assert.equal(get('reply-open').hidden, true);
+  assert.equal(prompts.length, 1);
+  get('reply-tone').value = 'friendly';
+  get('reply-language').value = 'zh-CN';
+  get('reply-instructions').value = 'Suggest a time';
+  await Promise.all([get('reply-generate').events.click(), get('reply-generate').events.click()]);
+  assert.equal(prompts.length, 2);
+  assert.match(prompts[1], /friendly/);
+  assert.match(prompts[1], /Simplified Chinese/);
+  assert.match(prompts[1], /Suggest a time/);
+  assert.ok(prompts[1].includes('x'.repeat(24000)));
+  assert.doesNotMatch(prompts[1], /excluded|model summary|Fixture|Work|Bill/);
+  assert.equal(summarize.mock.calls[1].arguments[2], REPLY_SYSTEM);
+  assert.equal(summarize.mock.calls[1].arguments[0].requestGuard.timeoutMs, 120000);
+  assert.equal(get('reply-draft').value, '<b>literal</b>\nHello!');
+  assert.equal(get('reply-settings').open, false);
+  assert.equal(get('reply-open').hidden, false);
+  assert.equal(messenger.permissions.request.mock.callCount(), 0);
+  assert.deepEqual(writes, []);
+});
+
+test('edited drafts survive view changes, cancellation, a failed replacement and empty output', async t => {
+  const { get, prompts } = await fixture(t, { onSummary: ({ step }) => {
+    if (step === 3) throw new Error('private detail');
+    return ['summary', 'first draft', null, '  ', 'replacement'][step - 1];
+  } });
+  await get('reply-tab').events.click();
+  const generate = get('reply-generate').events.click;
+  await generate();
+  const draft = get('reply-draft');
+  draft.value = 'user edits';
+  draft.events.input();
+  await get('sum-overview-btn').events.click();
+  assert.equal(get('reply-actions').hidden, true);
+  await get('reply-tab').events.click();
+  assert.equal(draft.value, 'user edits');
+  await generate();
+  assert.equal(get('reply-confirm').hidden, false);
+  assert.equal(get('reply-actions').hidden, true);
+  await generate();
+  get('reply-keep').events.click();
+  assert.equal(get('reply-confirm').hidden, true);
+  assert.equal(prompts.length, 2);
+  for (const problem of [/Could not generate/, /empty reply/]) {
+    await generate();
+    await get('reply-replace').events.click();
+    assert.match(get('reply-status').textContent, problem);
+    assert.doesNotMatch(get('reply-status').textContent, /private detail/);
+    assert.equal(draft.value, 'user edits');
+    assert.equal(draft.readOnly, false);
+  }
+  await generate();
+  await get('reply-replace').events.click();
+  assert.equal(draft.value, 'replacement');
+  assert.equal(get('reply-status').hidden, true);
+  assert.equal(prompts.length, 5);
+  for (const prompt of prompts) assert.doesNotMatch(prompt, /user edits|first draft/);
+});
+
+test('a failed retry with no usable configuration still lets the user recover an edited draft', async t => {
+  const { get, state, prompts } = await fixture(t, { summary: '' });
+  await get('reply-tab').events.click();
+  await get('reply-generate').events.click();
+  get('reply-draft').value = 'keep my edits';
+  get('reply-draft').events.input();
+  await get('sum-overview-btn').events.click();
+  state.customModel = '';
+  await get('sum-retry').events.click();
+  assert.equal(get('sum-body').dataset.phase, 'error');
+  assert.equal(get('sum-tools').hidden, false);
+  assert.equal(get('sum-translate-block').hidden, true);
+  await get('reply-tab').events.click();
+  assert.equal(get('reply-panel').hidden, false);
+  assert.equal(get('reply-draft').value, 'keep my edits');
+  assert.equal(get('reply-copy').disabled, false);
+  assert.equal(get('reply-generate').disabled, true);
+  assert.equal(prompts.length, 2);
+});
+
+test('revoking host access aborts a pending draft and blocks later generation in the old window', async t => {
+  const wait = Promise.withResolvers();
+  const { get, prompts, watches, summarize } = await fixture(t, {
+    onSummary: ({ step }) => step === 1 ? 'summary' : wait.promise
+  });
+  await get('reply-tab').events.click();
+  const pending = get('reply-generate').events.click();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(get('reply-generate').disabled, true);
+  const signal = summarize.mock.calls[1].arguments[0].requestGuard.signal;
+  watches.removed({ permissions: ['compose'] });
+  assert.equal(signal.aborted, false);
+  watches.removed({ origins: ['https://example.invalid/*'] });
+  assert.equal(signal.aborted, true);
+  wait.resolve('stale reply');
+  await pending;
+  assert.equal(get('reply-result').hidden, true);
+  assert.equal(get('reply-draft').value, '');
+  assert.match(get('reply-status').textContent, /access changed/);
+  await get('reply-generate').events.click();
+  assert.equal(prompts.length, 2);
+});
+
+test('copy and compose use the edited text, and denial or a missing message preserves it', async t => {
+  const { get, messenger, prompts } = await fixture(t);
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  const writeText = t.mock.fn(async () => {});
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { clipboard: { writeText } } });
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, 'navigator', previous);
+    else delete globalThis.navigator;
+  });
+  const request = messenger.permissions.request = t.mock.fn(async () => false);
+  const beginReply = t.mock.fn(async () => {});
+  messenger.compose = { beginReply };
+  await get('reply-tab').events.click();
+  await get('reply-generate').events.click();
+  const draft = get('reply-draft');
+  draft.value = '  ';
+  draft.events.input();
+  assert.equal(get('reply-open').disabled, true);
+  assert.equal(get('reply-copy').disabled, true);
+  draft.value = 'edited\ntext';
+  draft.events.input();
+  await get('reply-copy').events.click();
+  assert.deepEqual(writeText.mock.calls[0].arguments, [draft.value]);
+  assert.equal(request.mock.callCount(), 0);
+  const open = get('reply-open').events.click;
+  await open();
+  assert.match(get('reply-status').textContent, /declined/);
+  assert.equal(get('reply-copy').disabled, false);
+  request.mock.mockImplementation(async () => true);
+  messenger.messages.get = async () => { throw new Error('missing'); };
+  await open();
+  assert.match(get('reply-status').textContent, /Could not open/);
+  assert.equal(beginReply.mock.callCount(), 0);
+  messenger.messages.get = async () => ({ folder: { accountId: 'account' } });
+  messenger.accounts = { get: async () => ({ identities: [{ id: 'identity' }] }) };
+  await Promise.all([open(), open()]);
+  assert.equal(beginReply.mock.callCount(), 1);
+  assert.deepEqual(beginReply.mock.calls[0].arguments, [42, 'replyToSender', {
+    identityId: 'identity', isPlainText: true, plainTextBody: 'edited\ntext'
+  }]);
+  assert.match(get('reply-status').textContent, /No message was sent/);
+  assert.equal(draft.value, 'edited\ntext');
+  assert.equal(prompts.length, 2);
 });

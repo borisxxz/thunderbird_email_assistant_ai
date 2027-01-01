@@ -12,6 +12,13 @@
 
   <header class="ea-sum__head">
     <h1 id="sum-title">AI Summary</h1>
+    <div class="ea-sum__tools" id="sum-tools" role="group" hidden>
+      <button type="button" id="sum-overview-btn" aria-pressed="true" aria-controls="sum-overview"></button>
+      <span id="sum-translate-block" hidden>
+        <button type="button" id="sum-translate" aria-pressed="false" aria-controls="sum-translation"></button>
+      </span>
+      <button type="button" id="reply-tab" aria-pressed="false" aria-controls="reply-panel"></button>
+    </div>
     <button class="ea-icon-btn" id="sum-close" aria-label="Close">
       <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M3 3l10 10M13 3 3 13"/></svg>
     </button>
@@ -24,48 +31,84 @@
       <span class="ea-sum__name" id="sum-from-name"></span>
       <span class="ea-sum__addr" id="sum-from-addr"></span>
     </div>
+    <p id="sum-source-note" hidden></p>
   </div>
 
   <main class="ea-sum__body" id="sum-body" data-phase="loading" tabindex="0" aria-labelledby="sum-title" aria-busy="true">
 
-    <section data-view="loading">
-      <div class="ea-skeleton">
-        <div class="ea-skeleton__line"></div>
-        <div class="ea-skeleton__line"></div>
-        <div class="ea-skeleton__line"></div>
-        <div class="ea-skeleton__line"></div>
-      </div>
-      <p class="ea-sum__loading-hint" id="sum-loading-hint"></p>
+    <div id="sum-overview">
+      <section data-view="loading">
+        <div class="ea-skeleton">
+          <div class="ea-skeleton__line"></div>
+          <div class="ea-skeleton__line"></div>
+          <div class="ea-skeleton__line"></div>
+          <div class="ea-skeleton__line"></div>
+        </div>
+        <p class="ea-sum__loading-hint" id="sum-loading-hint"></p>
+      </section>
+
+      <section data-view="success">
+        <div class="ea-sum__text" id="sum-text"></div>
+        <div id="sum-tags-block" hidden>
+          <div class="ea-sum__tags-title" id="sum-tags-title"></div>
+          <p id="sum-tag-error" role="alert" hidden></p>
+          <div class="ea-sum__chips" id="sum-chips" role="group" aria-labelledby="sum-tags-title"></div>
+        </div>
+      </section>
+
+      <section data-view="error">
+        <div class="ea-sum__error">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+            <circle cx="12" cy="12" r="9"/>
+            <path d="M12 7.5v5M12 15.8v.2"/>
+          </svg>
+          <div class="ea-sum__error-title" id="sum-error-title"></div>
+          <div class="ea-sum__error-hint" id="sum-error-hint" role="alert"></div>
+          <div class="ea-sum__error-actions">
+            <button class="ea-btn ea-btn--primary ea-btn--lg" id="sum-retry"></button>
+            <button class="ea-btn ea-btn--secondary ea-btn--lg" id="sum-settings"></button>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <section class="ea-sum__text" id="sum-translation" aria-labelledby="sum-translate" hidden>
+      <p id="sum-translation-text" aria-live="polite" dir="auto"></p>
     </section>
 
-    <section data-view="success">
-      <div class="ea-sum__text" id="sum-text"></div>
-      <div id="sum-tags-block" hidden>
-        <div class="ea-sum__tags-title" id="sum-tags-title"></div>
-        <p id="sum-tag-error" role="alert" hidden></p>
-        <div class="ea-sum__chips" id="sum-chips" role="group" aria-labelledby="sum-tags-title"></div>
-      </div>
-      <div id="sum-translate-block" hidden>
-        <button class="ea-sum__translate-btn" id="sum-translate" type="button"></button>
-        <div class="ea-sum__translation" id="sum-translation" hidden>
-          <p id="sum-translation-text" aria-live="polite"></p>
+    <section id="reply-panel" aria-labelledby="reply-tab" hidden>
+      <details id="reply-settings" open>
+        <summary id="reply-options"></summary>
+        <div class="ea-reply__fields">
+          <div class="ea-form-row">
+            <label for="reply-tone" id="reply-tone-label"></label>
+            <select class="ea-input" id="reply-tone">
+              <option value="concise" id="reply-concise"></option>
+              <option value="formal" id="reply-formal"></option>
+              <option value="friendly" id="reply-friendly"></option>
+            </select>
+          </div>
+          <div class="ea-form-row">
+            <label for="reply-language" id="reply-language-label"></label>
+            <select class="ea-input" id="reply-language">
+              <option value="original" id="reply-original"></option>
+              <option value="zh-CN" lang="zh-CN">简体中文</option>
+              <option value="en" lang="en">English</option>
+            </select>
+          </div>
+          <div class="ea-form-row ea-reply__intent">
+            <label for="reply-instructions" id="reply-instructions-label"></label>
+            <textarea class="ea-input" id="reply-instructions" rows="3" dir="auto" autocomplete="off" aria-describedby="reply-hint"></textarea>
+          </div>
         </div>
+        <p class="ea-help" id="reply-hint"></p>
+      </details>
+      <div id="reply-result" hidden>
+        <label for="reply-draft" id="reply-draft-label"></label>
+        <textarea class="ea-input" id="reply-draft" rows="8" dir="auto" autocomplete="off" aria-describedby="reply-review"></textarea>
+        <p class="ea-help" id="reply-review"></p>
       </div>
-    </section>
-
-    <section data-view="error">
-      <div class="ea-sum__error">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
-          <circle cx="12" cy="12" r="9"/>
-          <path d="M12 7.5v5M12 15.8v.2"/>
-        </svg>
-        <div class="ea-sum__error-title" id="sum-error-title"></div>
-        <div class="ea-sum__error-hint" id="sum-error-hint" role="alert"></div>
-        <div class="ea-sum__error-actions">
-          <button class="ea-btn ea-btn--primary ea-btn--lg" id="sum-retry"></button>
-          <button class="ea-btn ea-btn--secondary ea-btn--lg" id="sum-settings"></button>
-        </div>
-      </div>
+      <p id="reply-status" role="status" aria-live="polite"></p>
     </section>
   </main>
 
@@ -77,6 +120,17 @@
       </svg>
       <span id="sum-copy-label" aria-live="polite"></span>
     </button>
+    <button class="ea-btn ea-btn--secondary" type="button" id="sum-translate-again" hidden></button>
+    <div class="ea-reply__actions" id="reply-actions" hidden>
+      <button class="ea-btn ea-btn--primary" type="button" id="reply-generate"></button>
+      <button class="ea-btn ea-btn--secondary" type="button" id="reply-copy" hidden></button>
+      <button class="ea-btn ea-btn--primary" type="button" id="reply-open" hidden></button>
+    </div>
+    <div class="ea-reply__actions" id="reply-confirm" role="group" aria-labelledby="reply-replace-note" hidden>
+      <p id="reply-replace-note"></p>
+      <button class="ea-btn ea-btn--secondary" type="button" id="reply-keep"></button>
+      <button class="ea-btn ea-btn--primary" type="button" id="reply-replace"></button>
+    </div>
   </footer>
 
   <script src="summary-bundle.js"></script>

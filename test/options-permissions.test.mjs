@@ -5,7 +5,7 @@ const origin = 'http://127.0.0.1/*';
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
 // Exercise the settings page's actual handlers with a deferred host prompt.
-async function fixture(t, { removable = true } = {}) {
+async function fixture(t, { removable = true, provider = 'custom' } = {}) {
   const controls = {};
   const element = () => ({
     children: [], dataset: {}, style: {}, classList: { add() {}, remove() {}, toggle() {} },
@@ -38,7 +38,7 @@ async function fixture(t, { removable = true } = {}) {
     }
   });
   const node = id => controls[id] ??= element();
-  const stored = { provider: 'custom', customBaseUrl: 'http://127.0.0.1:8080/v1',
+  const stored = { provider, customBaseUrl: 'http://127.0.0.1:8080/v1',
     customModel: 'old', customApiKey: 'fixture', language: 'en', customTags: [], autoTag: null };
   const grants = new Set(['http://*/*', 'https://*/*']);
   const prompts = [];
@@ -48,6 +48,7 @@ async function fixture(t, { removable = true } = {}) {
       createElement: element, createElementNS: element, querySelectorAll: () => [] },
     messenger: {
       runtime: {
+        getURL: path => 'moz-extension://test-profile/' + path,
         getManifest: () => ({ version: '0.0.29' }),
         async sendMessage({ type }) {
           if (type !== 'ea.tags.resetDegrade') return;
@@ -104,6 +105,15 @@ async function fixture(t, { removable = true } = {}) {
   };
   return { node, stored, form, save, answer, grants, prompts, copies };
 }
+
+test('Ollama help shows only this profile’s extension origin without requesting access or saving it', async t => {
+  const { form, stored, prompts } = await fixture(t, { provider: 'ollama' });
+  const help = form.querySelector('.ea-details');
+  assert.match(help.children[1].textContent, /403.*OLLAMA_ORIGINS/);
+  assert.equal(help.querySelector('.ea-code').textContent, 'moz-extension://test-profile');
+  assert.deepEqual(prompts, []);
+  assert.doesNotMatch(JSON.stringify(stored), /moz-extension/);
+});
 
 test('first save and connection actions respect denial, retain edits and require a visible grant', async t => {
   const { node, stored, save, answer, grants } = await fixture(t);

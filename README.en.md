@@ -43,11 +43,20 @@ This project is a ground-up rewrite built on the ideas of [mcjkrs/thunderbird-em
 | Surface | Where | What it does |
 |---|---|---|
 | **Batch panel** | Toolbar button | Select messages → AI analysis → review/adjust suggested tags per message → apply |
-| **AI summary** | Message toolbar button | Popup with summary, sender and suggested tags (one-click apply) |
+| **Single message** | **AI Mail Assistant** in the message toolbar | Popup with summary, sender, suggested tags (one-click apply) and translation |
 
-Opening a message summary requests a summary from the saved service. If you have tag rules, a second request asks for suggestions. Selecting **Translate** sends the body again. Each request uses up to the first 24,000 characters of the message body and marks longer text as truncated. Click a suggestion to apply it. **Copy summary** copies only the summary.
+**Version 0.0.30 already translates the message body.** Open a message and click **AI Mail Assistant** in its message toolbar. Once the **AI Summary** window loads the summary, scroll past it and any suggested tags to **Translate this email**. Translation uses the original readable body and targets the interface language. The button is hidden when there is no readable body.
 
-Changing the provider, address, model or API key, or revoking host access, stops further requests from that window. Data already sent cannot be recalled. Check your settings before retrying. To translate after a change, reopen the summary. Switching the interface language keeps unsaved provider edits and leaves the current summary intact. The next translation uses the new language.
+**Smart reply is available in the development build.** Choose **Smart reply** at the top of the same window. Select a concise, formal or friendly tone. By default the draft follows the language of the message. You can also choose Simplified Chinese or English. Add optional instructions, then click **Generate draft** to request a reply. Edit the draft in place. Regeneration asks before replacing your edits. The extension discards its draft when you close the window.
+
+Thunderbird identifies the message language locally. If it cannot do so reliably, the model infers it. To accept, decline or reschedule, include your decision in the instructions. Leaving them blank asks for a brief acknowledgment that leaves decisions open. Check the recipient, dates, amounts and commitments before sending.
+
+- **Copy draft** copies the edited text without compose access. On first use, **Open reply** requests optional compose access in the main Thunderbird window. It fills a plain-text reply to the original message. Check the text, sending identity and recipient before sending it yourself. The extension requests no send permission. If you decline access or a unique sending identity cannot be determined, you can still copy the draft.
+- **Translate** is now at the top of the development window. Once the body is available, both tools work even if the summary is pending or fails. Viewing a successful translation again in the same language reuses it. Click **Translate again** to refresh.
+
+Opening the window requests a summary from the saved service. If you have tag rules, a second request asks for suggestions. Translation and draft generation each send the body again and may use provider credits. Each request uses up to the first 24,000 characters of the body and excludes attachment content. For longer messages the development build shows a notice and labels the button **Translate excerpt**. Summaries and suggestions can include message headers and attachment names. Reply requests add your tone, language and instructions to the body. They omit account details, the summary and previous drafts. Addresses written in the message body or instructions are still part of the text sent to the model.
+
+Changing the provider, address, model or API key, or revoking host access, stops further requests from that window. Data already sent cannot be recalled. Copy any draft you want to keep, check your settings and reopen the window. Switching the interface language keeps unsaved provider edits, the summary and the reply intact. The next translation uses the new language.
 
 **Diagnose** copies tag names, keys, mappings and failure counts by account number. Review the text before sharing it. Tag exports also contain prompts and folder settings. Resetting the list of skipped accounts clears learned skips and failure counts. Built-in account rules still apply.
 
@@ -111,6 +120,8 @@ For debugging only, use **Debug Add-ons → Load Temporary Add-on…** with a ZI
 2. Select **Fetch Models**, then choose or type the name of an available text model. Select **Test Connection** and save your settings once the test succeeds.
 3. For filing: bind target folders to your tags in "Custom Tags" (auto folder by default)
 4. Select messages in the list → toolbar button → choose the action mode → Start → Confirm → Apply
+
+If local Ollama returns HTTP 403, open **Installation & startup help** in the add-on’s Ollama settings. Add the full `moz-extension://…` origin shown there to Ollama’s `OLLAMA_ORIGINS`. Keep existing entries and separate origins with commas. Restart Ollama and test the connection again. You only need this extension’s origin, which can change with the Thunderbird profile. See the [Ollama FAQ](https://docs.ollama.com/faq#how-can-i-allow-additional-web-origins-to-access-ollama).
 
 ## Build & Release
 
