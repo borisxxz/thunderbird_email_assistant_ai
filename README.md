@@ -9,6 +9,13 @@
 
 > Thunderbird 邮件 AI 助手：任意 LLM 提供商自动打标 · 批量处理（打标 / 移动归档）· 单封 AI 摘要 · 中英双语界面
 
+## 仓库迁移说明
+
+为避免旧 Git 记录中的个人联系方式继续公开，我们把项目迁移到经过清理的新仓库。项目地址、扩展 ID 和更新渠道保持不变。
+
+- **使用 Thunderbird 的用户**可在「附加组件和主题」中检查更新。已安装 0.0.30 的用户无需重装。若自动更新失败，请按原渠道下载 [GitHub 版 XPI](https://github.com/borisxxz/thunderbird_email_assistant_ai/releases/download/v0.0.30/email_assistant-0.0.30-github.xpi) 或 [CNB 版 XPI](https://cnb.cool/boris007/thunderbird_email_assistant_ai/-/releases/download/v0.0.30/email_assistant-0.0.30-cnb.xpi)，从文件覆盖安装，无需卸载。
+- **使用源码的用户**请先保存本地改动，再从 [GitHub](https://github.com/borisxxz/thunderbird_email_assistant_ai) 或 [CNB](https://cnb.cool/boris007/thunderbird_email_assistant_ai) 重新克隆。仅移入需要的改动，避免从旧副本推送历史分支、标签或镜像。
+
 ## 0.0.30 升级须知
 
 手动升级时，请选择与原包相同的更新渠道。已安装 0.0.30 测试包的用户可从文件安装同渠道的正式 XPI，无需先卸载。

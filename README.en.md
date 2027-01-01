@@ -9,6 +9,13 @@ English | **[中文](./README.md)**
 
 > AI mail assistant for Thunderbird — tag, file and summarize your inbox with any LLM (Ollama, OpenAI, Gemini, Claude, Mistral, DeepSeek or your own gateway). Fully bilingual 中文/English.
 
+## Repository migration
+
+We moved this project to a clean repository to keep personal contact details in older Git records out of public view. The project URL, add-on ID and update channels stay the same.
+
+- **Using Thunderbird?** Check for updates in Add-ons and Themes. If you already have 0.0.30, no reinstall is needed. If automatic updates fail, install the [GitHub XPI](https://github.com/borisxxz/thunderbird_email_assistant_ai/releases/download/v0.0.30/email_assistant-0.0.30-github.xpi) or [CNB XPI](https://cnb.cool/boris007/thunderbird_email_assistant_ai/-/releases/download/v0.0.30/email_assistant-0.0.30-cnb.xpi) from your original channel over the existing add-on.
+- **Working with the source?** Save your local changes and make a fresh clone from [GitHub](https://github.com/borisxxz/thunderbird_email_assistant_ai) or [CNB](https://cnb.cool/boris007/thunderbird_email_assistant_ai). Reapply only the changes you need. Do not push old branches, tags or a mirror from a previous clone.
+
 ## 0.0.30 upgrade guide
 
 For manual upgrades, use the same update channel as your installed package. If you installed a 0.0.30 test build, install the official XPI from that channel over it without uninstalling first.
