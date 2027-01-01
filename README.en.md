@@ -48,6 +48,8 @@ Batch processing supports **tag only / tag + move / move only**. Eligible operat
 
 After you confirm a batch, the assistant preserves existing tags and reads the results back. It counts a failure against the IMAP account where the write took place only if a newly requested tag is still missing after repeated checks of the same message and the tag definition is valid. Each message counts at most once per batch, after retries. Three accumulated failures pause tagging in subsequent batches and incoming processing. Connection errors, cancellations and tags lost only after reconnecting do not by themselves trigger a pause.
 
+The development build excludes a missing tag from the account’s failure count if the assistant saw it during a repair check or Thunderbird reported its removal from that copy. If the tag is still missing at the final check, the panel reports a failed repair and the assistant leaves the message in place.
+
 Built-in rules for QQ Mail and Gmail check the first identity’s email address, falling back to the account name. For excluded or paused accounts, **Tag only** reports a failure. **Tag + move** still files the message if there is a destination. If the move succeeds but tag repair fails, both the moved and failed counts increase by one. **Check the destination folder and apply tags there if needed. Avoid moving the message again.**
 
 In the development build, each window's panel reads the selection from the mail tab that opened it. If that tab closes, click the toolbar button in the mail tab you want to use. Only the originating panel offers **Retry** after an analysis error. It uses the original action and the current selection in that tab.
@@ -65,7 +67,9 @@ In the development build, a message already in its target folder counts as proce
 
 Some servers drop classification tags during a move. The assistant briefly retries an empty destination lookup while Thunderbird indexes new mail. Before confirming a delayed move or restoring missing tags, it compares the Message-ID, size and other headers. Thunderbird may fetch the whole message from the mail server for this check. The check makes no model requests. A pre-existing copy, several reviewed messages with the same Message-ID going to the same folder, or conflicting results prevent confirmation and tag repair by Message-ID.
 
-If Thunderbird reports success but the assistant cannot verify the destination copy or its tags, the panel keeps the move count and shows how many messages went unchecked. If only one copy is visible, the assistant can miss a second copy that syncs later. It won't restore tags on that later copy. Wait for the folder to sync, then check the copies and restore any missing tags manually.
+In the development build, the assistant checks the folder again after reading the headers. It confirms a delayed IMAP move or proceeds with tag repair only if the same message is still the sole match. Just before repair, it reads the tags again to preserve your changes to other tags. If a selected classification tag was present on the destination copy and disappears during verification, the assistant skips repair for that message and asks you to check it.
+
+If Thunderbird reports success but the assistant cannot verify the destination copy or its tags, the panel keeps the move count and shows how many messages went unchecked. The assistant can only see what Thunderbird has synced locally. It can miss a second copy that syncs later and won't restore tags on that copy. Edits between the last read and the write can also go undetected. Sync the folder, then check the copies and restore any missing tags manually.
 
 Cancellation stops further writes. Tag updates and moves already sent may still complete. If you cancel during processing, rows that never started count as failures. Submitted IMAP moves with an unknown outcome appear under **Needs review**.
 
