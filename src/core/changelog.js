@@ -1,6 +1,18 @@
 // Release notes shown once after an upgrade. Add an entry for each version;
 // the changelog window reads the entry matching the running manifest version.
 export const CHANGELOG = {
+  '0.0.31': {
+    en: [
+      'Open AI Mail Assistant in a message and choose Smart reply. Pick a tone and language, add instructions if needed, then select Generate draft.',
+      'Edit and copy the draft, or choose Open reply to grant compose access. Review the recipient and text in Thunderbird before sending. Nothing is sent automatically.',
+      'Translate is now at the top. You can translate the original body even while the summary loads or if it fails. Longer messages show Translate excerpt for the first 24,000 characters.'
+    ],
+    'zh-CN': [
+      '在单封邮件的「AI 邮件助手」中选择「智能回复」，选好语气和语言，按需补充要求，再点「生成草稿」。',
+      '草稿可编辑、复制。点「打开回复窗口」时才申请撰写权限。请在 Thunderbird 中核对收件人和正文后自行发送，助手不会自动发信。',
+      '「全文翻译」已移到窗口顶部。摘要还在生成或失败时也能翻译原文。长邮件会显示「翻译节选」，处理正文前 24,000 个字符。'
+    ]
+  },
   '0.0.30': {
     en: [
       'All-sites access is removed. In Providers, check the URL and save again to allow that host.',

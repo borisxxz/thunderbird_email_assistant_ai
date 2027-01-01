@@ -3,22 +3,24 @@
 English | **[中文](./README.md)**
 
 ![Thunderbird](https://img.shields.io/badge/Thunderbird-121%2B-%230F8FFF?logo=thunderbird&logoColor=white)
-![Version 0.0.30](https://img.shields.io/badge/version-0.0.30-indigo)
+![Version 0.0.31](https://img.shields.io/badge/version-0.0.31-indigo)
 ![License](https://img.shields.io/badge/license-MIT-green)
 ![CI](https://img.shields.io/badge/CI-GitHub%20Actions%20%2B%20CNB-blue)
 
-> AI mail assistant for Thunderbird — tag, file and summarize your inbox with any LLM (Ollama, OpenAI, Gemini, Claude, Mistral, DeepSeek or your own gateway). Fully bilingual 中文/English.
+> Tag and file email in Thunderbird, summarize a message, translate its text or draft a reply. Choose a local or hosted model and a Chinese or English interface.
 
 ## Repository migration
 
 We moved this project to a clean repository to keep personal contact details in older Git records out of public view. The project URL, add-on ID and update channels stay the same.
 
-- **Using Thunderbird?** Check for updates in Add-ons and Themes. If you already have 0.0.30, no reinstall is needed. If automatic updates fail, install the [GitHub XPI](https://github.com/borisxxz/thunderbird_email_assistant_ai/releases/download/v0.0.30/email_assistant-0.0.30-github.xpi) or [CNB XPI](https://cnb.cool/boris007/thunderbird_email_assistant_ai/-/releases/download/v0.0.30/email_assistant-0.0.30-cnb.xpi) from your original channel over the existing add-on.
+- **Using Thunderbird?** Check for updates in Add-ons and Themes. If automatic updates fail, download the XPI for your original channel from [GitHub Releases](https://github.com/borisxxz/thunderbird_email_assistant_ai/releases) or [CNB Releases](https://cnb.cool/boris007/thunderbird_email_assistant_ai/-/releases) and install it over the existing add-on.
 - **Working with the source?** Save your local changes and make a fresh clone from [GitHub](https://github.com/borisxxz/thunderbird_email_assistant_ai) or [CNB](https://cnb.cool/boris007/thunderbird_email_assistant_ai). Reapply only the changes you need. Do not push old branches, tags or a mirror from a previous clone.
 
-## 0.0.30 upgrade guide
+## 0.0.31 upgrade guide
 
-For manual upgrades, use the same update channel as your installed package. If you installed a 0.0.30 test build, install the official XPI from that channel over it without uninstalling first.
+Open a message and click **AI Mail Assistant** in its toolbar. **AI Summary**, **Translate** and **Smart reply** are now at the top of the window. Drafting and copying require no compose permission. The add-on never sends mail automatically.
+
+Upgrading from 0.0.30 keeps your settings and existing host grants. Use the same channel for manual upgrades. If you installed a 0.0.31 test build, install the official XPI from that channel over it.
 
 Compared with `mcjkrs/thunderbird-email-ai-assistant` 1.0.3 (`f1c70e3`). Custom retains Chat Completions support. Automatic processing requires HTTPS or loopback HTTP. Redirects are blocked.
 
@@ -43,18 +45,18 @@ This project is a ground-up rewrite built on the ideas of [mcjkrs/thunderbird-em
 | Surface | Where | What it does |
 |---|---|---|
 | **Batch panel** | Toolbar button | Select messages → AI analysis → review/adjust suggested tags per message → apply |
-| **Single message** | **AI Mail Assistant** in the message toolbar | Popup with summary, sender, suggested tags (one-click apply) and translation |
+| **Single message** | **AI Mail Assistant** in the message toolbar | Popup with summary, sender, suggested tags (one-click apply), translation and smart replies |
 
-**Version 0.0.30 already translates the message body.** Open a message and click **AI Mail Assistant** in its message toolbar. Once the **AI Summary** window loads the summary, scroll past it and any suggested tags to **Translate this email**. Translation uses the original readable body and targets the interface language. The button is hidden when there is no readable body.
+**Translate** uses the original readable message body and targets the interface language. Select **Translate** at the top of the window. In 0.0.30, scroll past the summary and any suggested tags to **Translate this email**.
 
-**Smart reply is available in the development build.** Choose **Smart reply** at the top of the same window. Select a concise, formal or friendly tone. By default the draft follows the language of the message. You can also choose Simplified Chinese or English. Add optional instructions, then click **Generate draft** to request a reply. Edit the draft in place. Regeneration asks before replacing your edits. The extension discards its draft when you close the window.
+**Smart reply** lets you select a concise, formal or friendly tone. By default the draft follows the language of the message. You can also choose Simplified Chinese or English. Add optional instructions, then click **Generate draft** to request a reply. Edit the draft in place. Regeneration asks before replacing your edits. The extension discards its draft when you close the window.
 
 Thunderbird identifies the message language locally. If it cannot do so reliably, the model infers it. To accept, decline or reschedule, include your decision in the instructions. Leaving them blank asks for a brief acknowledgment that leaves decisions open. Check the recipient, dates, amounts and commitments before sending.
 
 - **Copy draft** copies the edited text without compose access. On first use, **Open reply** requests optional compose access in the main Thunderbird window. It fills a plain-text reply to the original message. Check the text, sending identity and recipient before sending it yourself. The extension requests no send permission. If you decline access or a unique sending identity cannot be determined, you can still copy the draft.
-- **Translate** is now at the top of the development window. Once the body is available, both tools work even if the summary is pending or fails. Viewing a successful translation again in the same language reuses it. Click **Translate again** to refresh.
+- Once the body is available, both tools work even if the summary is pending or fails. Viewing a successful translation again in the same language reuses it. Click **Translate again** to refresh.
 
-Opening the window requests a summary from the saved service. If you have tag rules, a second request asks for suggestions. Translation and draft generation each send the body again and may use provider credits. Each request uses up to the first 24,000 characters of the body and excludes attachment content. For longer messages the development build shows a notice and labels the button **Translate excerpt**. Summaries and suggestions can include message headers and attachment names. Reply requests add your tone, language and instructions to the body. They omit account details, the summary and previous drafts. Addresses written in the message body or instructions are still part of the text sent to the model.
+Opening the window requests a summary from the saved service. If you have tag rules, a second request asks for suggestions. Translation and draft generation each send the body again and may use provider credits. Each request uses up to the first 24,000 characters of the body and excludes attachment content. For longer messages the window shows a notice and labels the button **Translate excerpt**. Summaries and suggestions can include message headers and attachment names. Reply requests add your tone, language and instructions to the body. They omit account details, the summary and previous drafts. Addresses written in the message body or instructions are still part of the text sent to the model.
 
 Changing the provider, address, model or API key, or revoking host access, stops further requests from that window. Data already sent cannot be recalled. Copy any draft you want to keep, check your settings and reopen the window. Switching the interface language keeps unsaved provider edits, the summary and the reply intact. The next translation uses the new language.
 
@@ -148,7 +150,7 @@ Update the manifest, package and lockfile root versions together and add localiz
 3. Only upstream tag pushes run `sync-cnb`. If `CNB_TOKEN` is missing, the mirror job fails and the GitHub release stays published. Restore the secret and rerun only the failed job, or follow the next step for manual recovery. The workflow fast-forwards CNB main and adds only this tag. It advances both copies of the feed after the CNB download matches the staged XPI contents. Review any divergence before continuing.
 4. For manual recovery, confirm both sites point to the tested commit, then push this tag only where missing. Download the GitHub release’s `*-cnb.xpi` to a temporary directory, run `python test/release-check.py promote <path>` and inspect the change to `updates-cnb.json`. Fast-forward both sites to the same feed commit. Investigate mismatched packages before continuing. Check both links in isolated profiles.
 
-After publishing, run `node scripts/verify-release.mjs v0.0.30 --wait` with the actual release version. The `v` prefix is optional. The script polls for up to 20 minutes, checks the add-on ID, version and link in each feed, then downloads all three XPIs and checks their versions, IDs and update URLs. The manifests (including permissions) and files must match across packages except for the update URL. Compare each reported SHA-256 with an independent record for that asset and test client upgrades using the [smoke checklist](doc/smoke-test.md).
+After publishing, run `node scripts/verify-release.mjs v0.0.31 --wait` with the actual release version. The `v` prefix is optional. The script polls for up to 20 minutes, checks the add-on ID, version and link in each feed, then downloads all three XPIs and checks their versions, IDs and update URLs. The manifests (including permissions) and files must match across packages except for the update URL. Compare each reported SHA-256 with an independent record for that asset and test client upgrades using the [smoke checklist](doc/smoke-test.md).
 
 ### Two update channels
 

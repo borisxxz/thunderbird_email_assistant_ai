@@ -124,9 +124,12 @@ test('only an actual version increase shows notes again after the welcome window
   await boot('0.0.29');
   await boot('0.0.29');
   assert.equal(navigations.length, 2);
+  await boot('0.0.30');
+  await boot('0.0.30');
+  assert.equal(navigations.length, 3);
   await boot(currentVersion);
   await boot(currentVersion);
-  assert.deepEqual(navigations, Array(3).fill(['popup', 'changelog.html']));
+  assert.deepEqual(navigations, Array(4).fill(['popup', 'changelog.html']));
   assert.equal(stored.lastSeenVersion, currentVersion);
   assert.deepEqual(stored.customTags, []);
   assert.deepEqual(Object.keys(stored.tagKeys), [FAILED_TAG.key]);
