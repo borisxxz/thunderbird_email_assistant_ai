@@ -3,15 +3,15 @@
 **[English](./README.en.md)** | 中文
 
 ![Thunderbird](https://img.shields.io/badge/Thunderbird-121%2B-%230F8FFF?logo=thunderbird&logoColor=white)
-![0.0.30 候选版](https://img.shields.io/badge/candidate-0.0.30-indigo)
+![版本 0.0.30](https://img.shields.io/badge/version-0.0.30-indigo)
 ![License](https://img.shields.io/badge/license-MIT-green)
 ![CI](https://img.shields.io/badge/CI-GitHub%20Actions%20%2B%20CNB-blue)
 
 > Thunderbird 邮件 AI 助手：任意 LLM 提供商自动打标 · 批量处理（打标 / 移动归档）· 单封 AI 摘要 · 中英双语界面
 
-## 0.0.30 候选版 · 升级须知
+## 0.0.30 升级须知
 
-本版供本地安装验证，两个渠道的公开更新仍指向 0.0.29。请在独立配置中安装与原包同渠道的候选包，升级后检查原有设置和更新说明。
+手动升级时，请选择与原包相同的更新渠道。已安装 0.0.30 测试包的用户可从文件安装同渠道的正式 XPI，无需先卸载。
 
 以 `mcjkrs/thunderbird-email-ai-assistant` 1.0.3（`f1c70e3`）为基准。新邮件打标默认关闭。OpenAI 的旧 Chat Completions 接口可使用 Custom。自动处理仅允许 HTTPS 或回环 HTTP，不跟随重定向。
 
@@ -75,7 +75,7 @@ QQ 邮箱和 Gmail 等内置规则按账户首个身份的地址识别，缺少�
 
 重试核对会沿用首次移动的目标，包括自动创建的目录和因账户不支持标签而仅移动的情况。取消会阻止后续写入，已经发出的标签写入或移动仍可能完成。应用中途取消时，尚未执行的行计入失败，已提交但结果不明的 IMAP 移动列为待核对。
 
-当前源码在启动和保存设置时按顺序同步标签。异常退出后，旧的忙碌标记不会阻止下一次同步。若已有同名标签，继续复用。若标签键已被其他名称占用，会依次尝试 `_ai`、`_ai2` 等后缀，保留用户已有的自定义名称。
+助手在启动和保存设置时按顺序同步标签。异常退出后，旧的忙碌标记不会阻止下一次同步。若已有同名标签，继续复用。若标签键已被其他名称占用，会依次尝试 `_ai`、`_ai2` 等后缀，保留用户已有的自定义名称。
 
 切换语言后，下次同步仍沿用原来的「处理失败」标签键，旧邮件和新邮件共用同一标签。助手创建的标签只更新名称，保留颜色和顺序。若复用了手工标签，或译名已被占用，显示名称保持不变。
 

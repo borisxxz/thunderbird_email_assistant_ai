@@ -3,15 +3,15 @@
 English | **[中文](./README.md)**
 
 ![Thunderbird](https://img.shields.io/badge/Thunderbird-121%2B-%230F8FFF?logo=thunderbird&logoColor=white)
-![0.0.30 release candidate](https://img.shields.io/badge/candidate-0.0.30-indigo)
+![Version 0.0.30](https://img.shields.io/badge/version-0.0.30-indigo)
 ![License](https://img.shields.io/badge/license-MIT-green)
 ![CI](https://img.shields.io/badge/CI-GitHub%20Actions%20%2B%20CNB-blue)
 
 > AI mail assistant for Thunderbird — tag, file and summarize your inbox with any LLM (Ollama, OpenAI, Gemini, Claude, Mistral, DeepSeek or your own gateway). Fully bilingual 中文/English.
 
-## 0.0.30 release candidate · Upgrade guide
+## 0.0.30 upgrade guide
 
-This build is for local testing. Both public feeds still point to 0.0.29. Upgrade in a separate profile using the same channel as the installed package, then check your settings and the release notes.
+For manual upgrades, use the same update channel as your installed package. If you installed a 0.0.30 test build, install the official XPI from that channel over it without uninstalling first.
 
 Compared with `mcjkrs/thunderbird-email-ai-assistant` 1.0.3 (`f1c70e3`). Custom retains Chat Completions support. Automatic processing requires HTTPS or loopback HTTP. Redirects are blocked.
 
@@ -75,7 +75,7 @@ If Thunderbird reports success but the assistant cannot verify the destination c
 
 Cancellation stops further writes. Tag updates and moves already sent may still complete. If you cancel during processing, rows that never started count as failures. Submitted IMAP moves with an unknown outcome appear under **Needs review**.
 
-On the development branch, tag sync reuses existing names and tries `_ai`, `_ai2` and so on when another tag owns a key. After a language change, the next sync keeps the same “Processing Failed” key for old and new messages. It preserves the color and order, and only renames a tag it manages when the translated name is free.
+Tag sync reuses existing names and tries `_ai`, `_ai2` and so on when another tag owns a key. After a language change, the next sync keeps the same “Processing Failed” key for old and new messages. It preserves the color and order, and only renames a tag it manages when the translated name is free.
 
 ### Filing
 
@@ -154,7 +154,7 @@ A timed-out move may still finish on the server. Within the same account, the re
 
 Confirmation reuses the original destination, including automatic folders and move-only fallback for accounts without tag support. Cancelling cannot undo a move already sent to the server. It stops the extension from starting another tag update at the destination.
 
-The current source queues tag synchronization requests from startup and settings changes. A stale busy flag from an interrupted session no longer blocks synchronization. Matching tag names are reused. If another label already owns a key, the extension tries `_ai`, `_ai2` and further suffixes to preserve the existing label.
+The assistant queues tag synchronization requests from startup and settings changes. A stale busy flag from an interrupted session no longer blocks synchronization. Matching tag names are reused. If another label already owns a key, the extension tries `_ai`, `_ai2` and further suffixes to preserve the existing label.
 
 Batch analysis and summaries send message content to the model provider you select. Review the service URL, provider, selected messages and length limits before processing sensitive mail.
 
