@@ -87,12 +87,16 @@ for (const [folder, batchAction, skipTags, cancel = false] of [
     assert.deepEqual(status.reviewItems[0].tags, [tag.key]);
     const result = await dispatch({ type: 'ea.batch.apply', batchId: status.batchId, items: status.reviewItems });
     assert.equal(moves, 1);
-    assert.deepEqual(queries, ['archive', 'inbox', 'archive', 'inbox', 'archive'].map(folderId => ({
+    const folders = ['archive', 'inbox', 'archive', 'inbox', 'archive'];
+    if (!cancel) folders.push('archive'); // recheck uniqueness after reading the headers
+    assert.deepEqual(queries, folders.map(folderId => ({
       folderId, headerMessageId: 'sample@example.invalid'
     })));
-    // A pending read can still confirm a move. Neither cancellation starts a new read or write.
+    // Without the final lookup a lost reply remains unresolved. Cancellation
+    // must not start another read, a repair or a retry.
     assert.deepEqual(headerReads, cancel === 'query' ? [] : [10]);
-    assert.deepEqual([result.ok, result.moved, result.fail], cancel === 'query' ? [0, 0, 1] : [1, 1, 0]);
+    assert.deepEqual([result.ok, result.moved, result.fail], cancel ? [0, 0, 1] : [1, 1, 0]);
+    assert.deepEqual(result.unconfirmedRows, cancel ? [1] : []);
     assert.equal(result.phase, cancel ? 'cancelled' : 'done');
     assert.deepEqual(writes, batchAction === 'tag_move' && !skipTags ? [
       { id: 9, tags: [tag.key] },

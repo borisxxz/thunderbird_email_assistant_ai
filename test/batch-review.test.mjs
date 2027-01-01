@@ -909,7 +909,165 @@ test('a skipped IMAP account never receives a failure label, even on a rejected 
   assert.deepEqual(writes, []);
 });
 
-for (const outcome of ['missing', 'rejected', 'different copy', 'delayed', 'paused', 'cancelled']) {
+// The destination index can change while Thunderbird fetches the actual
+// headers. A stale messages.get(id) can still describe the first candidate.
+for (const reply of ['accepted', 'lost']) {
+  for (const change of ['duplicate', 'replacement', 'wrong folder', 'gone', 'partial page', 'query error',
+    'new manual tags', 'manual tag removed', 'cancel recheck']) {
+    test(`before tag repair (MOVE reply ${reply}): ${change}`, async t => {
+      const { dispatch, start, messages, moves, writes, settings, notices } = await taggingFixture(t, 'tag_move');
+      settings.maxAttempts = 3;
+      const apply = await start();
+      const copy = { id: 42, headerMessageId: 'sample@example.invalid',
+        folder: { id: 'archive', accountId: 'account' }, tags: ['keep', 'manual'] };
+      const second = { ...copy, id: 43 };
+      let headerRead = false;
+      let definitionsRead = false;
+      const rechecks = [];
+      const targetReads = [];
+      const get = messages.get, getHeaders = messages.getHeaders;
+      const list = messages.tags.list;
+      messages.tags.list = async () => {
+        if (headerRead) definitionsRead = true;
+        return list();
+      };
+      messages.move = async (ids, folder) => {
+        moves.push({ ids, folder });
+        if (reply === 'lost') throw new Error('reply lost');
+      };
+      messages.getHeaders = async id => {
+        assert.equal(id, copy.id);
+        headerRead = true;
+        return getHeaders(id);
+      };
+      messages.query = async ({ folderId }) => {
+        if (!moves.length || folderId === 'inbox') return { messages: [] };
+        if (!headerRead) return { messages: [copy] };
+        rechecks.push({ definitionsRead });
+        if (change === 'duplicate') return { id: 'cursor', messages: [copy, second] };
+        if (change === 'replacement') return { messages: [second] };
+        if (change === 'wrong folder') return { messages: [{ ...copy, folder: { id: 'elsewhere' } }] };
+        if (change === 'gone') return { messages: [] };
+        if (change === 'partial page') return { id: 'cursor', messages: [copy] };
+        if (change === 'query error') throw new Error('temporary lookup failure');
+        if (change === 'cancel recheck') await dispatch({ type: 'ea.batch.cancel', batchId: apply.batchId });
+        return { messages: [copy] };
+      };
+      const latest = change === 'manual tag removed' ? ['keep'] :
+        change === 'new manual tags' ? ['keep', 'manual', 'recent'] : copy.tags;
+      messages.get = async id => {
+        if (id === 9) {
+          if (moves.length) throw new Error('Message not found');
+          return get(id);
+        }
+        targetReads.push(id);
+        return { ...copy, tags: writes.find(w => w.id === id)?.tags || latest };
+      };
+      const result = await dispatch(apply);
+      const repaired = ['manual tag removed', 'new manual tags'].includes(change);
+      const cancelled = change === 'cancel recheck';
+      const unresolved = change === 'duplicate' || (reply === 'lost' && !repaired);
+      assert.deepEqual(moves, [{ ids: [9], folder: 'archive' }]);
+      assert.deepEqual(writes, [{ id: 9, tags: ['classified'] },
+        ...(repaired ? [{ id: 42, tags: [...latest, 'classified'] }] : [])]);
+      assert.deepEqual(targetReads, repaired ? [42, 42] : []);
+      assert.deepEqual(rechecks, [{ definitionsRead: true }]);
+      assert.equal(result.phase, cancelled ? 'cancelled' : 'done');
+      assert.deepEqual([result.ok, result.fail, result.moved, result.unconfirmedMoves],
+        unresolved ? [0, 1, 0, 1] : [1, 0, 1, 0]);
+      assert.deepEqual(result.unconfirmedRows, unresolved ? [1] : []);
+      assert.equal(result.uncheckedDestinations, !unresolved && !repaired ? 1 : 0);
+      assert.equal(result.imapTagChecks, repaired ? 1 : 0);
+      assert.equal(settings.lastBatch.unconfirmedMoves, result.unconfirmedMoves);
+      assert.equal(settings.lastBatch.uncheckedDestinations, result.uncheckedDestinations);
+      assert.equal(settings.noTagFailures, undefined);
+      assert.doesNotMatch(notices.at(-1), /temporary lookup|@/);
+      if (change === 'duplicate') assert.match(result.failDetails[0].reason, /multiple/i);
+    });
+  }
+}
+
+// After a lost reply, even an intact copy or a move-only review depends on
+// the header read. Older hosts use getFull for that read.
+for (const action of ['move', 'tag_move']) {
+  test(`a second copy during getFull invalidates late confirmation without tag repair: ${action}`, async t => {
+    const { dispatch, start, messages, moves, writes, reads } = await taggingFixture(t, action);
+    const apply = await start();
+    delete messages.getHeaders;
+    const get = messages.get;
+    const copy = { ...await get(9), id: 42, folder: { id: 'archive' }, tags: ['classified'] };
+    messages.move = async (ids, folder) => {
+      moves.push({ ids, folder });
+      throw new Error('reply lost');
+    };
+    messages.get = async id => {
+      if (moves.length) throw new Error('Message not found');
+      return get(id);
+    };
+    messages.query = async ({ folderId }) => {
+      if (!moves.length || folderId !== 'archive') return { messages: [] };
+      return { messages: reads.includes(42) ? [copy, { ...copy, id: 43 }] : [copy] };
+    };
+    const result = await dispatch(apply);
+    assert.deepEqual(reads, [9, 42]);
+    assert.deepEqual(result.unconfirmedRows, [1]);
+    assert.match(result.failDetails[0].reason, /multiple/i);
+    assert.deepEqual([result.ok, result.fail, result.moved, result.imapTagChecks], [0, 1, 0, 0]);
+    assert.deepEqual(moves, [{ ids: [9], folder: 'archive' }]);
+    assert.deepEqual(writes, action === 'move' ? [] : [{ id: 9, tags: ['classified'] }]);
+  });
+}
+
+for (const change of ['removed during headers', 'added then removed', 'removed before retry', 'completed manually']) {
+  test(`a partially tagged destination respects reviewed tag edits: ${change}`, async t => {
+    const { dispatch, start, messages, moves, writes, settings } = await taggingFixture(t, 'tag_move');
+    settings.customTags.push({ key: 'chosen', name: 'Chosen', folder: 'archive' });
+    const list = messages.tags.list;
+    messages.tags.list = async () => [...await list(), { key: 'chosen', tag: 'Chosen' }];
+    const apply = await start();
+    apply.items[0].tags.push('chosen');
+    const copy = { id: 42, headerMessageId: 'sample@example.invalid',
+      folder: { id: 'archive', accountId: 'account' } };
+    const get = messages.get, getHeaders = messages.getHeaders;
+    const completed = change === 'completed manually';
+    const retry = change === 'removed before retry';
+    if (retry) {
+      settings.maxAttempts = 3;
+      messages.move = async (ids, folder) => {
+        moves.push({ ids, folder });
+        throw new Error('reply lost');
+      };
+    }
+    let reads = 0;
+    let tags = change === 'added then removed' ? ['manual'] : ['manual', 'chosen'];
+    messages.query = async ({ folderId }) => ({
+      messages: moves.length && folderId === 'archive' ? [{ ...copy, tags }] : []
+    });
+    messages.getHeaders = async id => {
+      reads++;
+      tags = retry || change === 'removed during headers' ? ['manual'] : ['manual', 'chosen'];
+      if (retry && reads === 1) throw new Error('temporary header failure');
+      return getHeaders(id);
+    };
+    messages.get = async id => {
+      if (id !== 9) return { ...copy, tags: completed ? ['manual', 'classified', 'chosen'] : ['manual'] };
+      if (moves.length) throw new Error('Message not found');
+      return get(id);
+    };
+    const result = await dispatch(apply);
+    assert.equal(reads, retry ? 2 : 1);
+    assert.equal(moves.length, 1);
+    assert.deepEqual(writes, [{ id: 9, tags: ['classified', 'chosen'] }]);
+    assert.deepEqual([result.ok, result.fail, result.moved, result.unconfirmedMoves], [1, 0, 1, 0]);
+    assert.equal(result.uncheckedDestinations, completed ? 0 : 1);
+    assert.equal(result.imapTagChecks, completed ? 1 : 0);
+    assert.equal(settings.noTagFailures, undefined);
+    assert.equal('seenDestinationTags' in settings.lastBatch.reviewItems[0], false);
+  });
+}
+
+for (const outcome of ['missing', 'rejected', 'different copy', 'delayed', 'paused', 'cancelled',
+  'removed after repair', 'removed on another copy', 'manual label removed', 'addition only', 'no old tags']) {
   test(`post-MOVE tag repair is verified without ever replaying a completed move: ${outcome}`, async t => {
     const { dispatch, start, settings, messages, writes, moves } = await taggingFixture(t, 'tag_move');
     settings.maxAttempts = 3;
@@ -918,6 +1076,11 @@ for (const outcome of ['missing', 'rejected', 'different copy', 'delayed', 'paus
     const get = messages.get, update = messages.update;
     const candidate = { id: 42, headerMessageId: 'sample@example.invalid',
       folder: { id: 'archive', accountId: 'other' }, tags: ['manual'] };
+    const listeners = new Set();
+    messages.onUpdated = {
+      addListener: fn => listeners.add(fn),
+      removeListener: fn => listeners.delete(fn)
+    };
     let checks = 0;
     messages.query = async () => ({ messages: moves.length ? [candidate] : [] });
     messages.get = async id => {
@@ -932,6 +1095,15 @@ for (const outcome of ['missing', 'rejected', 'different copy', 'delayed', 'paus
     messages.update = async (id, value) => {
       await update(id, value);
       if (id !== 42) return;
+      // Thunderbird can notify an addition even when STORE didn't persist it.
+      for (const changed of listeners) {
+        if (outcome === 'missing') continue;
+        changed(candidate, value, { tags: candidate.tags });
+        if (outcome === 'removed after repair') changed(candidate, { tags: candidate.tags }, value);
+        if (outcome === 'removed on another copy') changed({ ...candidate, id: 43 }, { tags: [] }, value);
+        if (outcome === 'manual label removed') changed(candidate, { tags: ['classified'] }, value);
+        if (outcome === 'no old tags') changed(candidate, { tags: candidate.tags });
+      }
       if (outcome === 'rejected') throw new Error('Tag not applied: rejected');
       if (outcome === 'cancelled') await dispatch({ type: 'ea.batch.cancel', batchId: apply.batchId });
     };
@@ -941,15 +1113,46 @@ for (const outcome of ['missing', 'rejected', 'different copy', 'delayed', 'paus
     assert.equal(result.moved, 1);
     assert.deepEqual(writes, [{ id: 9, tags: ['classified'] },
       ...(outcome === 'paused' ? [] : [{ id: 42, tags: ['manual', 'classified'] }])]);
-    assert.equal(checks, { missing: 5, rejected: 0, 'different copy': 1, delayed: 3, paused: 0, cancelled: 0 }[outcome]);
+    assert.equal(listeners.size, 0);
+    assert.equal(checks, { rejected: 0, 'different copy': 1, delayed: 3, paused: 0, cancelled: 0 }[outcome] ?? 5);
     if (outcome === 'delayed' || outcome === 'cancelled') {
       assert.deepEqual([result.ok, result.fail], [1, 0]);
     } else {
       assert.deepEqual([result.ok, result.fail], [0, 1]);
       assert.match(result.failDetails[0].reason, /moved.*destination/i);
     }
-    assert.deepEqual(settings.noTagFailures, outcome === 'missing' ? { other: 1 } : undefined,
+    const counted = ['missing', 'removed on another copy', 'manual label removed', 'addition only', 'no old tags'].includes(outcome);
+    assert.deepEqual(settings.noTagFailures, counted ? { other: 1 } : undefined,
       'only a verified destination mismatch can count against the receiving IMAP account');
+  });
+}
+
+for (const otherMissing of [false, true]) {
+  test(`a repair readback proves only the keys it actually saw: other missing=${otherMissing}`, async t => {
+    const { dispatch, start, settings, messages, writes, moves } = await taggingFixture(t, 'tag_move');
+    settings.customTags.push({ key: 'chosen', name: 'Chosen', folder: 'archive' });
+    const list = messages.tags.list;
+    messages.tags.list = async () => [...await list(), { key: 'chosen', tag: 'Chosen' }];
+    const apply = await start();
+    apply.items[0].tags.push('chosen');
+    const get = messages.get;
+    const copy = { ...await get(9), id: 42, folder: { id: 'archive', accountId: 'account' } };
+    messages.query = async () => ({ messages: moves.length ? [copy] : [] });
+    let checks = 0;
+    messages.get = async id => {
+      if (id === 9) return get(id);
+      if (writes.length < 2) return copy;
+      // The first added key disappears before the next read. Only a second
+      // key that never appears can count against this account.
+      const tags = ++checks === 1 ? ['classified'] : otherMissing ? [] : ['chosen'];
+      return { ...copy, tags };
+    };
+    const result = await dispatch(apply);
+    assert.deepEqual([result.moved, result.fail, result.ok, result.imapTagChecks], [1, 1, 0, 0]);
+    assert.equal(checks, 5);
+    assert.equal(moves.length, 1);
+    assert.deepEqual(writes.map(w => w.id), [9, 42]);
+    assert.deepEqual(settings.noTagFailures, otherMissing ? { account: 1 } : undefined);
   });
 }
 
@@ -1130,7 +1333,7 @@ test('a real wait timeout can be confirmed after the original MOVE promise settl
   const result = await dispatch(await start());
   assert.deepEqual([result.ok, result.fail, result.moved], [1, 0, 1]);
   assert.equal(move.mock.callCount(), 1);
-  assert.deepEqual(folders, ['archive', 'archive', 'inbox', 'archive']);
+  assert.deepEqual(folders, ['archive', 'archive', 'inbox', 'archive', 'archive']);
   assert.deepEqual(writes, [{ id: 9, tags: ['classified'] }, { id: 42, tags: ['manual', 'classified'] }]);
 });
 
@@ -1429,12 +1632,12 @@ test('a fast MOVE can finish before Thunderbird indexes the destination headers'
   const get = messages.get;
   let polls = 0;
   const copy = { id: 42, headerMessageId: 'sample@example.invalid', folder: { id: 'archive' } };
-  messages.query = async () => ({ messages: moves.length && ++polls === 3 ? [copy] : [] });
+  messages.query = async () => ({ messages: moves.length && ++polls >= 3 ? [copy] : [] });
   messages.get = async id => id === 9 ? get(id) : { ...copy, tags: writes.find(w => w.id === id)?.tags || ['manual'] };
   const result = await dispatch(await start());
   assert.deepEqual([result.ok, result.fail, result.moved], [1, 0, 1]);
   assert.equal(moves.length, 1);
-  assert.equal(polls, 3);
+  assert.equal(polls, 4); // two empty polls, the candidate and the pre-repair recheck
   assert.deepEqual(writes, [{ id: 9, tags: ['classified'] }, { id: 42, tags: ['manual', 'classified'] }]);
 });
 

@@ -119,6 +119,17 @@ export function isMovedCopy(fresh, id, destId, hmid, sourceFields) {
     headerId(fresh) === hmid && Array.isArray(fresh.tags) && matchesSource(fresh, sourceFields);
 }
 
+// A failed header read can take us through another confirmation attempt.
+// Remember only reviewed keys observed on this candidate, never a stale
+// set of manual tags to write back.
+export function rememberDestinationTags(item, tags) {
+  if (!item.tagApplied || !Array.isArray(tags)) return;
+  item.seenDestinationTags ??= new Set();
+  for (const key of item.tags) {
+    if (tags.includes(key)) item.seenDestinationTags.add(key);
+  }
+}
+
 const missingMessage = /^(?:message(?: \d+)? (?:not found|does not exist)|nonexistent message|unable to find (?:the )?message)\b/i;
 const timeoutText = /\b(?:time(?:d\s+out|[- ]?out)|ETIMEDOUT|NS_ERROR_NET_TIMEOUT)\b/i;
 const unconfirmed = () => new Error('Move could not be confirmed in destination');
@@ -177,6 +188,7 @@ async function checkMove(messages, item, pending, withTimeout, timeout, checkCan
       throw unconfirmed();
     }
     pending.candidateId = match.id;
+    rememberDestinationTags(item, match.tags);
   }
   if (!missing) {
     if (!pending.mayRetry) throw pending.error;

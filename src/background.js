@@ -8,7 +8,8 @@ import { batchCheckNote, getLanguage, t } from './core/i18n.js';
 import { initVersionTracking } from './core/updates.js';
 import {
   inspectDestination, isMovedCopy, matchesReviewedHeaders, moveIsUnconfirmed,
-  MoveNeedsCheck, moveWithConfirmation, pendingMoveDestination, prepareMove, registerMove
+  MoveNeedsCheck, moveWithConfirmation, pendingMoveDestination, prepareMove, registerMove,
+  rememberDestinationTags
 } from './core/move.js';
 import { scanSelection } from './core/selection.js';
 
@@ -413,50 +414,85 @@ async function writeAndVerifyTags(message, item, catalog, destination = false) {
         (destination && !isMovedCopy(after, id, folder.id, item.hmid, item.sourceFields))) {
       throw new Error(t('tagReadFailed'));
     }
+    if (destination) rememberDestinationTags(item, after.tags);
     missing = item.tags.filter(key => !after.tags.includes(key));
     if (!missing.length) break;
   }
   if (!await tagDefinitionsMatch(item.tags, catalog)) throw new Error(t('tagDefinitionMissing'));
-  if (missing.some(key => added.includes(key))) throw new TagMismatch(accountId);
+  if (missing.some(key => added.includes(key) && !(destination && item.seenDestinationTags?.has(key)))) {
+    throw new TagMismatch(accountId);
+  }
   if (missing.length) throw new Error(t('tagReadFailed'));
+}
+
+// An addition event alone can be optimistic. An explicit removal on this
+// copy before the first readback means the tag was not continuously absent.
+// Report any missing result, but don't charge that edit to the IMAP account.
+async function repairDestinationTags(target, item, catalog) {
+  const updates = messenger.messages.onUpdated;
+  const noteRemoval = (message, changes, previous) => {
+    if (!Array.isArray(changes?.tags) || !Array.isArray(previous?.tags) ||
+        !isMovedCopy(message, target.id, target.folder.id, item.hmid, item.sourceFields)) return;
+    rememberDestinationTags(item, previous.tags.filter(key => !changes.tags.includes(key)));
+  };
+  updates?.addListener(noteRemoval);
+  try {
+    await writeAndVerifyTags(target, item, catalog, true);
+  } finally {
+    updates?.removeListener(noteRemoval);
+  }
 }
 
 // Even "move only" can leave multiple copies if Thunderbird had to repeat
 // a COPY. A failed lookup after a successful send must never trigger a retry.
-async function locateDestination(item, destId) {
+async function locateDestination(item, destId, expectedId) {
   if (batch.cancelRequested || !item.hmid) return;
   let result;
   try {
-    result = await inspectDestination(messenger.messages, destId, item.hmid, withTimeout, async delay => {
+    // Only the initial lookup may wait for indexing. After a candidate has
+    // been seen, an empty page cannot authorize switching to a later arrival.
+    const waitForIndex = expectedId == null ? async delay => {
       await sleepOrCancel(delay);
       return !batch.cancelRequested;
-    }, item.sourceFields);
-  } catch (error) {
-    if (!batch.cancelRequested) console.warn('Email Assistant: destination lookup skipped:', error?.message || error);
+    } : undefined;
+    result = await inspectDestination(messenger.messages, destId, item.hmid, withTimeout, waitForIndex, item.sourceFields);
+  } catch {
+    if (!batch.cancelRequested) console.warn('Email Assistant: destination lookup skipped');
     return;
   }
   if (result.multiple && !item.localMove) throw new MoveNeedsCheck('moveMultipleCopies');
-  if (result.match && result.match.id !== item.id) return result.match;
+  const { match } = result;
+  if (!match || match.id === item.id || (expectedId != null && match.id !== expectedId)) return;
+  rememberDestinationTags(item, match.tags);
+  return match;
 }
 
-// An intact tag set needs no repair. Before returning a target with missing
-// tags, confirm its identity and re-read the current manual tags.
-async function readTagDestination(item, destId, moved, headersVerified) {
-  if (batch.cancelRequested) return;
+// Reading actual headers can take long enough for the folder index to
+// change. A get(id) alone cannot reveal a second copy with the same ID.
+async function verifyDestination(item, destId, confirmed, checkTags) {
+  const moved = confirmed || await locateDestination(item, destId);
+  if (!moved || batch.cancelRequested) return;
+  const needsRepair = checkTags && (!Array.isArray(moved.tags) || item.tags.some(key => !moved.tags.includes(key)));
+  if (!confirmed && !needsRepair) return { message: moved };
   try {
-    if (Array.isArray(moved.tags) && item.tags.every(tag => moved.tags.includes(tag))) return moved;
-    // A timeout confirmation already compared the actual message headers.
-    if (!headersVerified && !await matchesReviewedHeaders(messenger.messages, item, moved.id, withTimeout)) return;
+    // Confirmation after a lost reply already read the actual headers.
+    if (!confirmed && !await matchesReviewedHeaders(messenger.messages, item, moved.id, withTimeout)) return;
     if (batch.cancelRequested) return;
-    const defined = await tagDefinitionsMatch(item.tags, batch.catalog);
+    const defined = !needsRepair || await tagDefinitionsMatch(item.tags, batch.catalog);
+    const current = await locateDestination(item, destId, moved.id);
+    if (!current || batch.cancelRequested) return;
+    if (!checkTags) return { message: current };
+
+    // Merge only into the latest tags. If a previously present suggestion
+    // disappeared during verification, a user may have removed it deliberately.
     const fresh = await withTimeout(messenger.messages.get(moved.id), 10000, 'Relocate read');
     if (batch.cancelRequested || !isMovedCopy(fresh, moved.id, destId, item.hmid, item.sourceFields)) return;
-    if (!defined) throw new ActionBlocked(t('movedTagFailed'));
-    return fresh;
+    const removed = item.tags.some(key => item.seenDestinationTags?.has(key) && !fresh.tags.includes(key));
+    return { message: fresh, defined, removed };
   } catch (error) {
-    if (error instanceof ActionBlocked) throw error;
+    if (error instanceof MoveNeedsCheck) throw error;
     if (batch.cancelRequested) return;
-    console.warn('Email Assistant: post-move tag check skipped:', error?.message || error);
+    console.warn('Email Assistant: post-move verification skipped');
   }
 }
 
@@ -553,14 +589,14 @@ async function applyReview(items) {
     if (error instanceof TagMismatch && imapAccounts.has(error.accountId)) tagFailures.push(error.accountId);
   };
 
-  const checkDestinationTags = async (item, destId, moved, headersVerified) => {
-    const target = await readTagDestination(item, destId, moved, headersVerified);
-    if (!target || myBatch.cancelRequested) return false;
+  const checkDestinationTags = async (item, { message: target, defined, removed }) => {
+    if (myBatch.cancelRequested || removed) return false;
+    if (defined === false) throw new ActionBlocked(t('movedTagFailed'));
     const account = messageAccount(target);
     if (item.tags.some(key => !target.tags.includes(key))) {
       if (skipReason(account)) throw new ActionBlocked(t('movedTagFailed'));
       try {
-        await writeAndVerifyTags(target, item, myBatch.catalog, true);
+        await repairDestinationTags(target, item, myBatch.catalog);
       } catch (error) {
         // MOVE already succeeded. Neither retry it nor touch the old ID.
         if (myBatch.cancelRequested) return false;
@@ -602,9 +638,12 @@ async function applyReview(items) {
     );
     const checkTags = doTag && item.tagApplied;
     const inspect = checkTags || !item.localMove;
-    const moved = inspect ? confirmed || await locateDestination(item, destId) : null;
+    const destination = inspect ? await verifyDestination(item, destId, confirmed, checkTags) : null;
+    // With no successful reply, losing the candidate also loses the only
+    // evidence of delivery. Do not retry or mark the original as failed.
+    if (confirmed && inspect && !destination) throw new MoveNeedsCheck('moveUnconfirmed');
     myBatch.moved += 1;
-    const checked = moved && (!checkTags || await checkDestinationTags(item, destId, moved, !!confirmed));
+    const checked = destination && (!checkTags || await checkDestinationTags(item, destination));
     if (inspect && !checked) {
       // A read of the original says nothing about copies in the destination.
       item.imapChecked = false;
