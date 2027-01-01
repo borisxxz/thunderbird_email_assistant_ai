@@ -3,17 +3,19 @@
 English | **[中文](./README.md)**
 
 ![Thunderbird](https://img.shields.io/badge/Thunderbird-121%2B-%230F8FFF?logo=thunderbird&logoColor=white)
-![Version](https://img.shields.io/badge/version-0.0.29-indigo)
+![0.0.30 release candidate](https://img.shields.io/badge/candidate-0.0.30-indigo)
 ![License](https://img.shields.io/badge/license-MIT-green)
 ![CI](https://img.shields.io/badge/CI-GitHub%20Actions%20%2B%20CNB-blue)
 
 > AI mail assistant for Thunderbird — tag, file and summarize your inbox with any LLM (Ollama, OpenAI, Gemini, Claude, Mistral, DeepSeek or your own gateway). Fully bilingual 中文/English.
 
-## Main branch preview — incoming mail and providers
+## 0.0.30 release candidate · Upgrade guide
+
+This build is for local testing. Both public feeds still point to 0.0.29. Upgrade in a separate profile using the same channel as the installed package, then check your settings and the release notes.
 
 Compared with `mcjkrs/thunderbird-email-ai-assistant` 1.0.3 (`f1c70e3`). Custom retains Chat Completions support. Automatic processing requires HTTPS or loopback HTTP. Redirects are blocked.
 
-When upgrading from the public 0.0.28 or 0.0.29 release, the development build keeps your settings and clears the old all-sites permissions. Review the address in **Providers** and save again. Thunderbird asks for access to the configured scheme and host the first time you save, test the connection or fetch models without that grant. Declining leaves your saved settings intact and sends no request. If the old permissions could not be cleared, close and reopen settings to retry.
+When upgrading from the public 0.0.28 or 0.0.29 release, the assistant keeps your settings and clears the old all-sites permissions. Review the address in **Providers** and save again. Thunderbird asks for access to the configured scheme and host the first time you save, test the connection or fetch models without that grant. Declining leaves your saved settings intact and sends no request. If the old permissions could not be cleared, close and reopen settings to retry.
 
 Incoming tagging defaults to off. Verify the saved endpoint and model, select accounts and save. Eligible new messages send headers, text and attachment names to that service and may incur charges. Messages are never moved automatically. The incoming mail page explains why an account is paused. Resetting the skip list can resume processing for previously enabled accounts. To keep an account off, clear its checkbox and save first, or stop automatic tagging for all accounts.
 
@@ -21,7 +23,7 @@ Re-enable tagging after changing the destination (including its port), key or mo
 
 Add classic rules in Custom tags. Existing names and keys take precedence. Tagged indicates a recognized boolean result. SPF, DKIM and scam warnings are model suggestions only. Check the server's authentication results independently. Manual review, filing, summaries and translation remain available.
 
-**Fetch Models** and **Test Connection** each time out after 20 seconds. The connection test sends a short `ping` and may use provider credits. After connecting, use a synthetic email to check classification, summaries and translation. The development build discards replies marked as refused or incomplete. The original summary stays available if translation fails.
+**Fetch Models** and **Test Connection** each time out after 20 seconds. The connection test sends a short `ping` and may use provider credits. After connecting, use a synthetic email to check classification, summaries and translation. The assistant discards replies marked as refused or incomplete. The original summary stays available if translation fails.
 
 ## Tribute
 
@@ -36,27 +38,27 @@ This project is a ground-up rewrite built on the ideas of [mcjkrs/thunderbird-em
 | **Batch panel** | Toolbar button | Select messages → AI analysis → review/adjust suggested tags per message → apply |
 | **AI summary** | Message toolbar button | Popup with summary, sender and suggested tags (one-click apply) |
 
-In the development build, opening a message summary requests a summary from the saved service. If you have tag rules, a second request asks for suggestions. Selecting **Translate** sends the body again. Each request uses up to the first 24,000 characters of the message body and marks longer text as truncated. Click a suggestion to apply it. **Copy summary** copies only the summary.
+Opening a message summary requests a summary from the saved service. If you have tag rules, a second request asks for suggestions. Selecting **Translate** sends the body again. Each request uses up to the first 24,000 characters of the message body and marks longer text as truncated. Click a suggestion to apply it. **Copy summary** copies only the summary.
 
 Changing the provider, address, model or API key, or revoking host access, stops further requests from that window. Data already sent cannot be recalled. Check your settings before retrying. To translate after a change, reopen the summary. Switching the interface language keeps unsaved provider edits and leaves the current summary intact. The next translation uses the new language.
 
 **Diagnose** copies tag names, keys, mappings and failure counts by account number. Review the text before sharing it. Tag exports also contain prompts and folder settings. Resetting the list of skipped accounts clears learned skips and failure counts. Built-in account rules still apply.
 
-Batch processing supports **tag only / tag + move / move only**. Eligible operations are retried at the end of the batch up to the configured limit. The development build skips the "Processing Failed" tag when tagging fails, existing tags cannot be read or tagging is paused for the account.
+Batch processing supports **tag only / tag + move / move only**. Eligible operations are retried at the end of the batch up to the configured limit. The assistant skips the "Processing Failed" tag when tagging fails, existing tags cannot be read or tagging is paused for the account.
 
 **IMAP tag checks are local.** Thunderbird may show tags even when the server rejects them or discards them later. After reconnecting, check the server or a second client. If tags keep disappearing, consider **Move only** for batches and disable incoming tagging for that account.
 
 After you confirm a batch, the assistant preserves existing tags and reads the results back. It counts a failure against the IMAP account where the write took place only if a newly requested tag is still missing after repeated checks of the same message and the tag definition is valid. Each message counts at most once per batch, after retries. Three accumulated failures pause tagging in subsequent batches and incoming processing. Connection errors, cancellations and tags lost only after reconnecting do not by themselves trigger a pause.
 
-The development build excludes a missing tag from the account’s failure count if the assistant saw it during a repair check or Thunderbird reported its removal from that copy. If the tag is still missing at the final check, the panel reports a failed repair and the assistant leaves the message in place.
+The assistant excludes a missing tag from the account’s failure count if the assistant saw it during a repair check or Thunderbird reported its removal from that copy. If the tag is still missing at the final check, the panel reports a failed repair and the assistant leaves the message in place.
 
 Built-in rules for QQ Mail and Gmail check the first identity’s email address, falling back to the account name. For excluded or paused accounts, **Tag only** reports a failure. **Tag + move** still files the message if there is a destination. If the move succeeds but tag repair fails, both the moved and failed counts increase by one. **Check the destination folder and apply tags there if needed. Avoid moving the message again.**
 
-In the development build, each window's panel reads the selection from the mail tab that opened it. If that tab closes, click the toolbar button in the mail tab you want to use. Only the originating panel offers **Retry** after an analysis error. It uses the original action and the current selection in that tab.
+Each window's panel reads the selection from the mail tab that opened it. If that tab closes, click the toolbar button in the mail tab you want to use. Only the originating panel offers **Retry** after an analysis error. It uses the original action and the current selection in that tab.
 
 Windows share one review. If someone edits it in another window, an outdated confirmation or discard is rejected. Check the latest tags, destinations and action before confirming again. Removing every suggestion for a message leaves it in place with its original tags. It counts as a failure without retries or a failure tag. Other messages proceed normally.
 
-In the development build, a message already in its target folder counts as processed and adds nothing to the move count. If Thunderbird reports that the source folder forbids deletion or cannot confirm deletion rights, the assistant skips the move and reports a failure. Tags already applied stay in place. No failure tag is added. Even if Thunderbird reports sufficient permissions, the server may refuse to remove the original after making a copy.
+A message already in its target folder counts as processed and adds nothing to the move count. If Thunderbird reports that the source folder forbids deletion or cannot confirm deletion rights, the assistant skips the move and reports a failure. Tags already applied stay in place. No failure tag is added. Even if Thunderbird reports sufficient permissions, the server may refuse to remove the original after making a copy.
 
 **The assistant submits each IMAP move once per batch.** After submission, further attempts only check the result. Thunderbird can resend a command after losing the connection. When the server lacks direct move support, the client copies the message first. If the server saves the copy but the reply gets lost, a retry can leave multiple copies. The original may also remain.
 
@@ -67,7 +69,7 @@ In the development build, a message already in its target folder counts as proce
 
 Some servers drop classification tags during a move. The assistant briefly retries an empty destination lookup while Thunderbird indexes new mail. Before confirming a delayed move or restoring missing tags, it compares the Message-ID, size and other headers. Thunderbird may fetch the whole message from the mail server for this check. The check makes no model requests. A pre-existing copy, several reviewed messages with the same Message-ID going to the same folder, or conflicting results prevent confirmation and tag repair by Message-ID.
 
-In the development build, the assistant checks the folder again after reading the headers. It confirms a delayed IMAP move or proceeds with tag repair only if the same message is still the sole match. Just before repair, it reads the tags again to preserve your changes to other tags. If a selected classification tag was present on the destination copy and disappears during verification, the assistant skips repair for that message and asks you to check it.
+The assistant checks the folder again after reading the headers. It confirms a delayed IMAP move or proceeds with tag repair only if the same message is still the sole match. Just before repair, it reads the tags again to preserve your changes to other tags. If a selected classification tag was present on the destination copy and disappears during verification, the assistant skips repair for that message and asks you to check it.
 
 If Thunderbird reports success but the assistant cannot verify the destination copy or its tags, the panel keeps the move count and shows how many messages went unchecked. The assistant can only see what Thunderbird has synced locally. It can miss a second copy that syncs later and won't restore tags on that copy. Edits between the last read and the write can also go undetected. Sync the folder, then check the copies and restore any missing tags manually.
 
@@ -124,7 +126,7 @@ Update the manifest, package and lockfile root versions together and add localiz
 3. Only upstream tag pushes run `sync-cnb`. If `CNB_TOKEN` is missing, the mirror job fails and the GitHub release stays published. Restore the secret and rerun only the failed job, or follow the next step for manual recovery. The workflow fast-forwards CNB main and adds only this tag. It advances both copies of the feed after the CNB download matches the staged XPI contents. Review any divergence before continuing.
 4. For manual recovery, confirm both sites point to the tested commit, then push this tag only where missing. Download the GitHub release’s `*-cnb.xpi` to a temporary directory, run `python test/release-check.py promote <path>` and inspect the change to `updates-cnb.json`. Fast-forward both sites to the same feed commit. Investigate mismatched packages before continuing. Check both links in isolated profiles.
 
-After publishing, run `node scripts/verify-release.mjs v0.0.29 --wait` with the actual release version. The `v` prefix is optional. The script polls for up to 20 minutes, checks the add-on ID, version and link in each feed, then downloads all three XPIs and checks their versions, IDs and update URLs. The manifests (including permissions) and files must match across packages except for the update URL. Compare each reported SHA-256 with an independent record for that asset and test client upgrades using the [smoke checklist](doc/smoke-test.md).
+After publishing, run `node scripts/verify-release.mjs v0.0.30 --wait` with the actual release version. The `v` prefix is optional. The script polls for up to 20 minutes, checks the add-on ID, version and link in each feed, then downloads all three XPIs and checks their versions, IDs and update URLs. The manifests (including permissions) and files must match across packages except for the update URL. Compare each reported SHA-256 with an independent record for that asset and test client upgrades using the [smoke checklist](doc/smoke-test.md).
 
 ### Two update channels
 

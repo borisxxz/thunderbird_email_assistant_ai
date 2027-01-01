@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { CHANGELOG } from '../src/core/changelog.js';
 
 const read = file => readFileSync(new URL('../' + file, import.meta.url), 'utf8');
 const repo = 'thunderbird_email_assistant_ai';
@@ -8,6 +9,20 @@ const base = 'email_assistant';
 const manifest = JSON.parse(read('manifest.json'));
 const cnb = JSON.parse(read('updates-cnb.json'));
 const gecko = manifest.browser_specific_settings.gecko;
+const transition = ['0.0.29', '0.0.30'];
+
+test('the release version and both localized notes are ready before packaging', () => {
+  const pkg = JSON.parse(read('package.json'));
+  const lock = JSON.parse(read('package-lock.json'));
+  assert.equal(manifest.version, transition[1]);
+  for (const entry of [pkg, lock, lock.packages['']]) assert.equal(entry.version, manifest.version);
+  const notes = CHANGELOG[manifest.version];
+  for (const locale of ['en', 'zh-CN']) {
+    assert.ok(Array.isArray(notes?.[locale]) && notes[locale].length > 0, 'missing notes for ' + locale);
+    assert.ok(notes[locale].every(line => typeof line === 'string' && line.trim()));
+  }
+  assert.notDeepEqual(notes.en, notes['zh-CN']);
+});
 
 test('development builds request HTTP and HTTPS only as optional host permissions', () => {
   assert.deepEqual(manifest.permissions, [
@@ -24,7 +39,6 @@ test('CNB advertises this release or its verified predecessor with matching iden
   assert.deepEqual(Object.keys(cnb.addons), [gecko.id]);
   // While publishing, the live feed must still advertise the previously verified XPI.
   const version = cnb.addons[gecko.id].updates[0].version;
-  const transition = ['0.0.28', '0.0.29'];
   assert.ok(version === manifest.version ||
     (manifest.version === transition[1] && version === transition[0]));
   const link = 'https://cnb.cool/boris007/' + repo + '/-/releases/download/v' +

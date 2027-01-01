@@ -1,6 +1,18 @@
 // Release notes shown once after an upgrade. Add an entry for each version;
 // the changelog window reads the entry matching the running manifest version.
 export const CHANGELOG = {
+  '0.0.30': {
+    en: [
+      'All-sites access is removed. In Providers, check the URL and save again to allow that host.',
+      'Auto-tagging is off by default. Enabling an account in New mail sends incoming mail to your model without moving it.',
+      'If an IMAP move is uncertain, check both folders before retrying. Tag repairs check for manual edits.'
+    ],
+    'zh-CN': [
+      '升级后会移除全站访问权限。请在「提供商」核对地址并重新保存，授权访问该主机。',
+      '自动打标默认关闭。在「新邮件」启用账号后，助手会将来信内容发给所选模型，不会移动邮件。',
+      'IMAP 移动结果不明时，请先核对两个文件夹再决定是否重试。补标前后会复查手工修改的标签。'
+    ]
+  },
   '0.0.29': {
     en: [
       'Check the destination before retrying an IMAP move with an uncertain result.',

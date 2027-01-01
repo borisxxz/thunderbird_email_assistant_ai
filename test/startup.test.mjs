@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { DEFAULT_CUSTOM_TAGS, FAILED_TAG } from '../src/core/config.js';
 
+const currentVersion = JSON.parse(readFileSync(new URL('../manifest.json', import.meta.url), 'utf8')).version;
 let serial = 0;
 function startupFixture(t, initial = {}, initialTags = []) {
   const prior = globalThis.messenger;
@@ -13,7 +15,7 @@ function startupFixture(t, initial = {}, initialTags = []) {
   const errors = t.mock.method(console, 'error', () => {});
   const listener = { addListener() {} };
   let dispatch;
-  let version = '0.0.29';
+  let version = currentVersion;
   globalThis.messenger = {
     storage: { local: {
       async get(defaults) {
@@ -73,7 +75,7 @@ test('a blank profile has all default labels before opening options, welcomes on
   assert.equal(tags.length, 4);
   assert.equal(tags[3].key, FAILED_TAG.key);
   assert.deepEqual(stored.tagKeys, Object.fromEntries(tags.map(tag => [tag.key, tag.key])));
-  assert.equal(stored.lastSeenVersion, '0.0.29');
+  assert.equal(stored.lastSeenVersion, currentVersion);
   assert.equal(stored.provider, undefined);
   assert.equal(stored.autoTag, undefined);
   assert.deepEqual(navigations, [['popup', 'changelog.html']]);
@@ -94,7 +96,7 @@ test('cold start reuses a manual name, avoids key collisions and preserves the c
     { key: 'is_advertise_ai', tag: 'Travel', color: '#778899' }
   ];
   const initial = {
-    lastSeenVersion: '0.0.29', customTags: DEFAULT_CUSTOM_TAGS.map(tag => ({ ...tag, folder: 'keep' })),
+    lastSeenVersion: currentVersion, customTags: DEFAULT_CUSTOM_TAGS.map(tag => ({ ...tag, folder: 'keep' })),
     provider: 'custom', customBaseUrl: 'http://127.0.0.1:1/v1', customModel: 'fixture', customApiKey: 'synthetic',
     noTagFailures: { local: 2 }, batchAction: 'tag_move', autoTag: null, temperature: 0, maxTokens: 123
   };
@@ -121,8 +123,11 @@ test('only an actual version increase shows notes again after the welcome window
   assert.equal(navigations.length, 1);
   await boot('0.0.29');
   await boot('0.0.29');
-  assert.deepEqual(navigations, [['popup', 'changelog.html'], ['popup', 'changelog.html']]);
-  assert.equal(stored.lastSeenVersion, '0.0.29');
+  assert.equal(navigations.length, 2);
+  await boot(currentVersion);
+  await boot(currentVersion);
+  assert.deepEqual(navigations, Array(3).fill(['popup', 'changelog.html']));
+  assert.equal(stored.lastSeenVersion, currentVersion);
   assert.deepEqual(stored.customTags, []);
   assert.deepEqual(Object.keys(stored.tagKeys), [FAILED_TAG.key]);
 });
