@@ -118,21 +118,14 @@ test('cold start reuses a manual name, avoids key collisions and preserves the c
 
 test('only an actual version increase shows notes again after the welcome window', async t => {
   const { boot, navigations, stored } = startupFixture(t, { customTags: [] });
-  await boot('0.0.28');
-  await boot('0.0.28');
-  assert.equal(navigations.length, 1);
-  await boot('0.0.29');
-  await boot('0.0.29');
-  assert.equal(navigations.length, 2);
-  await boot('0.0.30');
-  await boot('0.0.30');
-  assert.equal(navigations.length, 3);
-  await boot('0.0.31');
-  await boot('0.0.31');
-  assert.equal(navigations.length, 4);
-  await boot(currentVersion);
-  await boot(currentVersion);
-  assert.deepEqual(navigations, Array(5).fill(['popup', 'changelog.html']));
+  const versions = ['0.0.28', '0.0.29', '0.0.30', '0.0.31', '0.0.32', currentVersion];
+  for (const [index, version] of versions.entries()) {
+    await boot(version);
+    assert.equal(navigations.length, index + 1, 'first start of ' + version);
+    await boot(version);
+    assert.equal(navigations.length, index + 1, 'restart of ' + version);
+  }
+  assert.deepEqual(navigations, Array(versions.length).fill(['popup', 'changelog.html']));
   assert.equal(stored.lastSeenVersion, currentVersion);
   assert.deepEqual(stored.customTags, []);
   assert.deepEqual(Object.keys(stored.tagKeys), [FAILED_TAG.key]);

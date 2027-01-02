@@ -1,6 +1,18 @@
 // Release notes shown once after an upgrade. Add an entry for each version;
 // the changelog window reads the entry matching the running manifest version.
 export const CHANGELOG = {
+  '0.0.33': {
+    en: [
+      'For messages over 24,000 characters, choose Translate to see the request count. Translate the full text in parts or just the first 24,000 characters.',
+      'Each part goes to your chosen model and may use credits. Cancel stops future requests. Continue skips completed parts, and you can retry failed parts separately.',
+      'Select Review part to jump to a possible issue with list numbers, links, tables or time zones. Check important details against the original.'
+    ],
+    'zh-CN': [
+      '正文超过 24,000 个字符时，点「全文翻译」可先查看请求次数，再选择分段翻译全文或只译前 24,000 个字符。',
+      '每段会发给你选择的模型，可能消耗额度。取消后停止发送后续分段。继续时跳过已译内容，也可只重试失败的分段。',
+      '发现列表编号、链接、表格或时区可能有出入时，点「核对第 … 段」可跳到对应译文。请对照原文核实重要信息。'
+    ]
+  },
   '0.0.32': {
     en: [
       'Translate now asks the model to keep time zones. If a time zone the assistant recognizes is missing from the translation, a reminder asks you to check the original.',

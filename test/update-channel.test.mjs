@@ -9,7 +9,7 @@ const base = 'email_assistant';
 const manifest = JSON.parse(read('manifest.json'));
 const cnb = JSON.parse(read('updates-cnb.json'));
 const gecko = manifest.browser_specific_settings.gecko;
-const transition = ['0.0.31', '0.0.32'];
+const transition = ['0.0.32', '0.0.33'];
 
 test('the release version and both localized notes are ready before packaging', () => {
   const pkg = JSON.parse(read('package.json'));

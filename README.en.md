@@ -3,7 +3,7 @@
 English | **[中文](./README.md)**
 
 ![Thunderbird](https://img.shields.io/badge/Thunderbird-121%2B-%230F8FFF?logo=thunderbird&logoColor=white)
-![Source version 0.0.32](https://img.shields.io/badge/source-0.0.32-indigo)
+![Source version 0.0.33](https://img.shields.io/badge/source-0.0.33-indigo)
 ![License](https://img.shields.io/badge/license-MIT-green)
 ![CI](https://img.shields.io/badge/CI-GitHub%20Actions%20%2B%20CNB-blue)
 
@@ -16,14 +16,18 @@ We moved this project to a clean repository to keep personal contact details in 
 - **Using Thunderbird?** Check for updates in Add-ons and Themes. If automatic updates fail, download the XPI for your original channel from [GitHub Releases](https://github.com/borisxxz/thunderbird_email_assistant_ai/releases) or [CNB Releases](https://cnb.cool/boris007/thunderbird_email_assistant_ai/-/releases) and install it over the existing add-on.
 - **Working with the source?** Save your local changes and make a fresh clone from [GitHub](https://github.com/borisxxz/thunderbird_email_assistant_ai) or [CNB](https://cnb.cool/boris007/thunderbird_email_assistant_ai). Reapply only the changes you need. Do not push old branches, tags or a mirror from a previous clone.
 
-## 0.0.32 upgrade guide
+## 0.0.33 upgrade guide
 
-Check your channel’s release page for the latest available XPI. Upgrading from 0.0.31 requires no new permissions. If you installed a test build with the same version number, install the official XPI from the same channel over it once available.
+Check your channel’s release page for the latest available XPI. Upgrading from 0.0.32 requires no new permissions. If you installed a test build with the same version number, install the official XPI from the same channel over it once available.
+
+- **Translate entire long messages.** For messages over 24,000 characters, select **Translate** to preview the request count. Choose **Translate full message** to send all readable text in parts, or translate just the first 24,000 characters.
+- **Cancel and resume.** Continue skips completed parts. You can retry failed parts separately. Text already sent cannot be recalled. Each request may use credits.
+- **Review details.** If the assistant flags a possible issue with list numbers, links, tables or time zones, select **Review part** to jump to that section.
+
+### Upgrading from earlier versions
 
 - **Translate** asks the model to keep time zones. The assistant checks common English and Chinese time zone names, abbreviations and UTC/GMT offsets on your computer. If a time zone appears to be missing, it asks you to check the original without rewriting the translation or retrying automatically. Always verify dates, times and their corresponding zones before scheduling a meeting.
 - **AI Summary** waits up to 120 seconds for a single message when the model uses `localhost`, `127.0.0.1` or `[::1]`. This gives the model time to load. Other hosts still have 60 seconds. If the request times out, check the model service and try again.
-
-### Upgrading from earlier versions
 
 Open a message and click **AI Mail Assistant** in its toolbar. Since 0.0.31, **AI Summary**, **Translate** and **Smart reply** appear at the top of the window. Drafting and copying require no compose permission. The add-on never sends mail automatically.
 
@@ -56,14 +60,22 @@ This project is a ground-up rewrite built on the ideas of [mcjkrs/thunderbird-em
 
 **Translate** uses the original readable message body and targets the interface language. Select **Translate** at the top of the window. In 0.0.30, scroll past the summary and any suggested tags to **Translate this email**.
 
+**Long messages** support full translation from 0.0.33 onward. For more than 24,000 characters, select **Translate** to preview the request count. This step sends no translation request. **Translate full message** sends the readable body to your chosen model one part at a time. To read only the beginning, translate the first 24,000 characters in one request. Shorter messages still translate in one click.
+
+- Each part contains up to 4,000 UTF-8 bytes of body text. The assistant prefers paragraph, line and sentence boundaries. Multibyte scripts such as Chinese usually need more parts. The preview counts the initial requests. Resuming or retrying adds requests.
+- Cancel to stop further requests. Text already sent cannot be recalled. **Continue** sends only unfinished parts. **Retry failed parts** sends only failed parts. Both skip successful parts.
+- Switching tabs keeps your progress. Changing the interface language stops the current translation. Retrying the summary or closing the window clears the translation. Once finished, use **Choose translation range** to see the options again. You can return to the current translation before choosing a new range.
+- For HTML messages, the single-message window keeps readable text, image descriptions and ordinary web links. It excludes image sources and embedded file links. Web links and their query parameters can contain personal information.
+- The assistant displays plain text and tries to preserve paragraphs, lists, links and table rows and columns. It can restore one unexpected restart at 1 in a consecutive list if the other numbers match. For the last item it also needs a unique matching date or time. It flags some changes in structure or time zones. Use **Review part** in the footer to visit each flagged part without sending another request. Check important terms and numbers against the original.
+
 **Smart reply** lets you select a concise, formal or friendly tone. By default the draft follows the language of the message. You can also choose Simplified Chinese or English. Add optional instructions, then click **Generate draft** to request a reply. Edit the draft in place. Regeneration asks before replacing your edits. The extension discards its draft when you close the window.
 
 Thunderbird identifies the message language locally. If it cannot do so reliably, the model infers it. To accept, decline or reschedule, include your decision in the instructions. Leaving them blank asks for a brief acknowledgment that leaves decisions open. Check the recipient, dates, amounts and commitments before sending.
 
 - **Copy draft** copies the edited text without compose access. On first use, **Open reply** requests optional compose access in the main Thunderbird window. It fills a plain-text reply to the original message. Check the text, sending identity and recipient before sending it yourself. The extension requests no send permission. If you decline access or a unique sending identity cannot be determined, you can still copy the draft.
-- Once the body is available, both tools work even if the summary is pending or fails. Viewing a successful translation again in the same language reuses it. Click **Translate again** to refresh.
+- Once the body is available, both tools work even if the summary is pending or fails. Viewing a successful translation again in the same language reuses it. For short messages, click **Translate again** to refresh.
 
-Opening the window requests a summary from the saved service. If you have tag rules, a second request asks for suggestions. Translation and draft generation each send the body again and may use provider credits. Each request uses up to the first 24,000 characters of the body and excludes attachment content. For longer messages the window shows a notice and labels the button **Translate excerpt**. Summaries and suggestions can include message headers and attachment names. Reply requests add your tone, language and instructions to the body. They omit account details, the summary and previous drafts. Addresses written in the message body or instructions are still part of the text sent to the model.
+Opening the window requests a summary from the saved service. If you have tag rules, a second request asks for suggestions. Translation and draft generation each send the body again and may use provider credits. Summaries, suggestions and drafts use up to the first 24,000 characters. Translation uses the readable body, including the remaining parts when you choose full translation. These requests exclude attachment content. Summaries and suggestions can include message headers and attachment names. Reply requests add your tone, language and instructions to the body. They omit account details, the summary and previous drafts. Addresses written in the message body or instructions are still part of the text sent to the model.
 
 Changing the provider, address, model or API key, or revoking host access, stops further requests from that window. Data already sent cannot be recalled. Copy any draft you want to keep, check your settings and reopen the window. Switching the interface language keeps unsaved provider edits, the summary and the reply intact. The next translation uses the new language.
 
@@ -157,7 +169,7 @@ Update the manifest, package and lockfile root versions together and add localiz
 3. Only upstream tag pushes run `sync-cnb`. If `CNB_TOKEN` is missing, the mirror job fails and the GitHub release stays published. Restore the secret and rerun only the failed job, or follow the next step for manual recovery. The workflow fast-forwards CNB main and adds only this tag. It advances both copies of the feed after the CNB download matches the staged XPI contents. Review any divergence before continuing.
 4. For manual recovery, confirm both sites point to the tested commit, then push this tag only where missing. Download the GitHub release’s `*-cnb.xpi` to a temporary directory, run `python test/release-check.py promote <path>` and inspect the change to `updates-cnb.json`. Fast-forward both sites to the same feed commit. Investigate mismatched packages before continuing. Check both links in isolated profiles.
 
-After publishing, run `node scripts/verify-release.mjs v0.0.31 --wait` with the actual release version. The `v` prefix is optional. The script polls for up to 20 minutes, checks the add-on ID, version and link in each feed, then downloads all three XPIs and checks their versions, IDs and update URLs. The manifests (including permissions) and files must match across packages except for the update URL. Compare each reported SHA-256 with an independent record for that asset and test client upgrades using the [smoke checklist](doc/smoke-test.md).
+After publishing, run `node scripts/verify-release.mjs v0.0.33 --wait` with the actual release version. The `v` prefix is optional. The script polls for up to 20 minutes, checks the add-on ID, version and link in each feed, then downloads all three XPIs and checks their versions, IDs and update URLs. The manifests (including permissions) and files must match across packages except for the update URL. Compare each reported SHA-256 with an independent record for that asset and test client upgrades using the [smoke checklist](doc/smoke-test.md).
 
 ### Two update channels
 
