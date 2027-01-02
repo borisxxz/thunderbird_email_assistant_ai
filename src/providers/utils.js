@@ -144,7 +144,7 @@ export async function requestJson(url, headers, { body, ping = false, signal: so
   // In a throttled window a body can resolve after the deadline but before
   // the timer callback. Check elapsed time at each asynchronous boundary.
   const deadline = Number.isFinite(timeoutMs) ? Date.now() + timeoutMs : Infinity;
-  const expire = () => controller.abort(new Error(t('providerTimeout')));
+  const expire = () => controller.abort(new DOMException(t('providerTimeout'), 'TimeoutError'));
   const check = () => {
     if (!signal.aborted && Date.now() >= deadline) expire();
     signal.throwIfAborted();

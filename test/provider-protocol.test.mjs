@@ -463,7 +463,9 @@ test('an overdue response is discarded even if the timer callback has not run', 
       return output('custom', answer);
     }
   }));
-  await assert.rejects(engine.summarize(config, 'translation', SYSTEM_PROMPT_TRANSLATE), /timed out/i);
+  await assert.rejects(engine.summarize(config, 'translation', SYSTEM_PROMPT_TRANSLATE), {
+    name: 'TimeoutError', message: /timed out/i
+  });
   await assert.rejects(engine.analyze(config, mail, tags), /timed out/i);
 
   // An expired request must not send mail after a slow consent check.

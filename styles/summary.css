@@ -89,6 +89,12 @@ body { display: flex; flex-direction: column; max-width: 760px; margin: auto; }
 .ea-sum__text { background: var(--surface); padding: 16px; border-radius: 12px; }
 .ea-sum__text p { white-space: pre-wrap; font-size: var(--text-body); line-height: var(--leading-loose); color: var(--text-1); }
 .ea-sum__text p + p { margin-top: var(--space-3); }
+#sum-translation-note {
+  color: var(--warning);
+  font-size: var(--text-sm);
+  line-height: var(--leading-loose);
+  margin-bottom: var(--space-3);
+}
 
 .ea-sum__tags-title { font-size: var(--text-sm); font-weight: var(--weight-medium); color: var(--text-3); margin-top: var(--space-2); }
 .ea-sum__chips { display: flex; flex-wrap: wrap; gap: var(--space-2); }

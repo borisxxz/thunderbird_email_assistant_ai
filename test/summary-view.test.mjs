@@ -56,12 +56,13 @@ async function fixture(t, { body = 'message', summary = 'summary', initial, onSu
     }
   };
   const prompts = [];
-  const summarize = t.mock.method(PROVIDER_ENGINES.custom, 'summarize', async (settings, prompt) => {
+  const engine = PROVIDER_ENGINES[state.provider];
+  const summarize = t.mock.method(engine, 'summarize', async (settings, prompt) => {
     prompts.push(prompt);
     if (onSummary) return onSummary({ state, settings, watches, step: prompts.length });
     return prompts.length === 1 ? summary : 'translated';
   });
-  const analyze = t.mock.method(PROVIDER_ENGINES.custom, 'analyze', async () =>
+  const analyze = t.mock.method(engine, 'analyze', async () =>
     onAnalyze ? onAnalyze({ state, watches }) : { work: true, bill: true });
   for (const [key, value] of Object.entries({ document, messenger, location: { search: '?id=42' } })) {
     const old = globalThis[key];
@@ -76,7 +77,7 @@ async function fixture(t, { body = 'message', summary = 'summary', initial, onSu
 }
 
 test('summary displays plain text and bounds the summary, suggestions and translation inputs', async t => {
-  const { get, prompts, analyze } = await fixture(t, { body: 'x'.repeat(32000) + 'omit-this', summary: 'A\nB\n\n<script>unsafe</script>' });
+  const { get, prompts, analyze } = await fixture(t, { body: 'x'.repeat(32000) + 'omit-this Beijing time', summary: 'A\nB\n\n<script>unsafe</script>' });
   assert.equal(get('sum-body').dataset.phase, 'success');
   assert.equal(get('sum-body').attrs['aria-busy'], 'false');
   assert.match(get('sum-source-note').textContent, /24,000/);
@@ -84,11 +85,111 @@ test('summary displays plain text and bounds the summary, suggestions and transl
   assert.deepEqual(get('sum-text').children.map(n => n.textContent), ['A\nB', '<script>unsafe</script>']);
   await get('sum-translate').events.click();
   assert.equal(get('sum-translation-text').textContent, 'translated');
+  assert.equal(get('sum-translation-note').hidden, true);
+  assert.doesNotMatch(prompts[1], /Beijing time|北京时间/);
   assert.equal(prompts.length, 2);
   for (const text of [...prompts, analyze.mock.calls[0].arguments[1].body]) {
     assert.ok(text.includes('x'.repeat(24000) + '\n…[truncated]'));
     assert.ok(!text.includes('omit-this'));
   }
+});
+
+for (const [provider, url, local] of [
+  ['ollama', 'http://localhost:11434/api/generate', true],
+  ['custom', 'http://127.0.0.1:8080/v1', true],
+  ['custom', 'https://[::1]:8080/v1', true],
+  ['ollama', 'https://localhost.example.invalid', false],
+  ['custom', 'https://example.invalid/127.0.0.1', false]
+]) {
+  test(`summary uses the endpoint hostname for the cold start budget at ${url}`, async t => {
+    const { get, summarize, analyze } = await fixture(t, {
+      initial: { provider, [provider + 'BaseUrl']: url, [provider + 'Model']: 'fixture' }
+    });
+    assert.equal(summarize.mock.calls[0].arguments[0].requestGuard.timeoutMs, local ? 120000 : 60000);
+    assert.equal(get('sum-loading-hint').textContent.includes('local model'), local);
+    assert.equal(analyze.mock.calls[0].arguments[0].requestGuard.timeoutMs, 15000);
+    await get('sum-translate').events.click();
+    assert.equal(summarize.mock.calls[1].arguments[0].requestGuard.timeoutMs, 120000);
+  });
+}
+
+test('local timeout explains loading and retry is manual, remote timeout keeps the connection hint', async t => {
+  const { get, state, prompts, summarize } = await fixture(t, {
+    initial: { customBaseUrl: 'http://localhost:8080' },
+    onSummary({ step }) {
+      if (step <= 2) throw new DOMException('The request timed out.', 'TimeoutError');
+      return 'Recovered summary';
+    }
+  });
+  assert.match(get('sum-error-hint').textContent, /two minutes.*local service/);
+  assert.equal(get('sum-retry').disabled, false);
+  assert.equal(get('sum-tools').hidden, false);
+  assert.equal(prompts.length, 1);
+  state.customBaseUrl = 'https://example.invalid';
+  await get('sum-retry').events.click();
+  assert.equal(summarize.mock.calls[1].arguments[0].requestGuard.timeoutMs, 60000);
+  assert.equal(get('sum-error-hint').textContent, 'The request timed out.');
+  assert.equal(prompts.length, 2);
+  await get('sum-retry').events.click();
+  assert.equal(get('sum-body').dataset.phase, 'success');
+  assert.equal(prompts.length, 3);
+});
+
+test('a missing zone prompts a local review without altering the translation or sending another request', async t => {
+  const { get, prompts, watches } = await fixture(t, {
+    body: 'May 8 at 14:30 Beijing time.',
+    onSummary: ({ step }) => ['Summary', 'May 8, 14:30', '5 月 8 日北京时间 14:30'][step - 1]
+  });
+  const note = get('sum-translation-note');
+  assert.equal(note.hidden, true);
+  await get('sum-translate').events.click();
+  assert.equal(get('sum-translation-text').textContent, 'May 8, 14:30');
+  assert.equal(note.hidden, false);
+  assert.match(note.textContent, /Beijing time/);
+  await get('reply-tab').events.click();
+  await get('sum-translate').events.click();
+  assert.equal(note.hidden, false);
+  watches.changed({ language: { newValue: 'zh-CN' } }, 'local');
+  assert.equal(prompts.length, 2);
+  await get('sum-translate-again').events.click();
+  assert.match(prompts[2], /北京时间/);
+  assert.equal(note.hidden, true);
+  assert.equal(note.textContent, '');
+  assert.equal(prompts.length, 3);
+});
+
+test('a failed retranslation and a new summary clear previous time zone warnings', async t => {
+  const { get } = await fixture(t, {
+    body: '14:30 UTC+08:00',
+    onSummary({ step }) {
+      if (step === 1 || step === 3) throw new Error('temporary failure');
+      return '14:30';
+    }
+  });
+  const note = get('sum-translation-note');
+  await get('sum-translate').events.click();
+  assert.equal(note.hidden, false);
+  await get('sum-translate-again').events.click();
+  assert.equal(note.hidden, true);
+  await get('sum-translate').events.click();
+  assert.equal(note.hidden, false);
+  assert.equal(get('sum-retry').disabled, false);
+  await get('sum-retry').events.click();
+  assert.equal(note.hidden, true);
+});
+
+test('a local request cancelled by revoking host access takes priority over a late timeout', async t => {
+  const { get, prompts } = await fixture(t, {
+    initial: { customBaseUrl: 'http://127.0.0.1:8080/v1' },
+    onSummary({ watches }) {
+      watches.removed({ origins: ['http://127.0.0.1/*'] });
+      throw new DOMException('Timed out.', 'TimeoutError');
+    }
+  });
+  assert.match(get('sum-error-hint').textContent, /access changed/);
+  await get('sum-translate').events.click();
+  assert.equal(prompts.length, 1);
+  assert.equal(get('sum-translation-note').hidden, true);
 });
 
 test('summary tag remapping never writes an unrelated tag and allows retry', async t => {

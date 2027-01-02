@@ -1,8 +1,9 @@
 import { DEFAULTS, SYSTEM_PROMPT_TRANSLATE, providerSettings } from '../core/config.js';
-import { accessFor } from '../core/automation.js';
+import { accessFor, isLoopbackHost } from '../core/automation.js';
 import { findEmailParts } from '../core/analysis.js';
 import { tagsFromAnalysis } from '../core/processor.js';
 import { buildSummaryPrompt, summaryBody, SUMMARY_BODY_CHAR_LIMIT } from '../core/summary.js';
+import { prepareTranslation } from '../core/translation.js';
 import { PROVIDER_ENGINES } from '../providers/index.js';
 import { getLanguage, LANGUAGES, t } from '../core/i18n.js';
 import { icons } from '../ui/icons.js';
@@ -20,6 +21,7 @@ let copyTimer;
 let currentLang = 'en';
 let sourceNote = '';
 let translatedLanguage = '';
+let missingZones = [];
 let translating = false;
 let view = 'overview';
 const views = {
@@ -80,6 +82,7 @@ async function readSession() {
   };
   return {
     settings, fields, controller, origin: access.origins[0], engine: PROVIDER_ENGINES[provider],
+    local: isLoopbackHost(new URL(settings[baseUrl]).hostname),
     async check() {
       if (!await canSend()) throw new Error(t('summaryChanged'));
     },
@@ -99,6 +102,12 @@ function updateViews() {
   $('sum-translate-block').hidden = !hasBody;
   $('sum-source-note').textContent = sourceNote ? t(sourceNote) : '';
   $('sum-source-note').hidden = !sourceNote;
+  $('sum-loading-hint').textContent = t(session?.local ? 'summaryLocalLoading' : 'summaryLoadingHint');
+  const note = $('sum-translation-note');
+  note.hidden = !missingZones.length;
+  note.textContent = note.hidden ? '' : t('translationCheckZones', {
+    zones: missingZones.slice(0, 3).join(currentLang === 'zh-CN' ? '、' : ', ')
+  });
   $('sum-translate').textContent = t(sourceNote === 'summaryShortened' ? 'translateExcerpt' : 'translateBtn');
   for (const [name, [button, panel]] of Object.entries(views)) {
     $(button).setAttribute('aria-pressed', String(name === view));
@@ -128,7 +137,6 @@ function applyTexts() {
   $('sum-tools').setAttribute('aria-label', t('messageTools'));
   $('sum-overview-btn').textContent = t('summaryTitle');
   $('sum-from-label').textContent = t('from') + ':';
-  $('sum-loading-hint').textContent = t('summaryLoadingHint');
   $('sum-error-title').textContent = t('summaryFailedTitle');
   $('sum-retry').textContent = t('retry');
   $('sum-settings').textContent = t('openSettings');
@@ -261,28 +269,22 @@ async function doTranslate(refresh = false) {
   const language = currentLang;
   const text = $('sum-translation-text');
   translatedLanguage = '';
+  missingZones = [];
   translating = true;
+  $('sum-body').scrollTop = 0;
   text.textContent = t('translating');
   updateViews();
   try {
     await run.check();
-    const langName = language === 'zh-CN' ? 'Simplified Chinese (简体中文)' : 'English';
-    const prompt = [
-      `Translate the following email into ${langName}.`,
-      'Output ONLY the translation itself — no summary, no commentary, no quotes.',
-      'Preserve paragraph breaks.',
-      '',
-      '--- EMAIL START ---',
-      emailBody,
-      '--- EMAIL END ---'
-    ].join('\n');
-    const result = await run.engine.summarize(run.request(120000), prompt, SYSTEM_PROMPT_TRANSLATE);
+    const translation = prepareTranslation(emailBody, language);
+    const result = await run.engine.summarize(run.request(120000), translation.prompt, SYSTEM_PROMPT_TRANSLATE);
     await run.check();
     if (run !== session) return;
     if (typeof result !== 'string' || !result.trim()) {
       text.textContent = t('translationEmpty');
       return;
     }
+    missingZones = translation.missingZones(result);
     text.textContent = result;
     translatedLanguage = language;
   } catch {
@@ -301,6 +303,7 @@ async function runSummary() {
   emailBody = '';
   sourceNote = '';
   translatedLanguage = '';
+  missingZones = [];
   translating = false;
   $('sum-translation-text').textContent = '';
   showView('overview');
@@ -320,7 +323,8 @@ async function runSummary() {
     const langName = currentLang === 'zh-CN' ? 'Chinese (中文)' : 'English';
     const prompt = buildSummaryPrompt(full.headers, body, attachments, langName);
     await session.check();
-    const summary = await engine.summarize(session.request(60000), prompt);
+    // A local model may still be loading its weights on the first request.
+    const summary = await engine.summarize(session.request(session.local ? 120000 : 60000), prompt);
     await session.check();
     if (typeof summary !== 'string' || !summary.trim()) throw new Error(t('summaryEmpty'));
     const structured = { headers: full.headers, body: emailBody, attachments };
@@ -338,6 +342,7 @@ async function runSummary() {
       if (header) showHeader(header.subject, header.author);
     }
     $('sum-error-hint').textContent = session?.controller.signal.aborted ? t('summaryChanged')
+      : session?.local && err.name === 'TimeoutError' ? t('summaryLocalTimeout')
       : String(err.message || err) || t('summaryErrorHint');
     setPhase('error');
   }

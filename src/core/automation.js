@@ -31,6 +31,10 @@ export function accessFor(baseUrl) {
   } catch { return null; }
 }
 
+export function isLoopbackHost(hostname) {
+  return ['localhost', '127.0.0.1', '[::1]'].includes(hostname);
+}
+
 export function autoDestination(settings) {
   if (!Object.hasOwn(PROVIDERS, settings.provider)) return null;
   const { apiKey, baseUrl, model, meta } = providerSettings(settings.provider);
@@ -38,7 +42,7 @@ export function autoDestination(settings) {
   if (!settings[model]?.trim() || !accessFor(url) || (meta.needsApiKey && !settings[apiKey])) return null;
   const parsed = new URL(url);
   if (parsed.search || parsed.hash) return null;
-  if (parsed.protocol !== 'https:' && !['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname)) return null;
+  if (parsed.protocol !== 'https:' && !isLoopbackHost(parsed.hostname)) return null;
   return { provider: settings.provider, url, model: settings[model] };
 }
 
