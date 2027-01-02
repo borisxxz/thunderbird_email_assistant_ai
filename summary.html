@@ -73,8 +73,22 @@
     </div>
 
     <section class="ea-sum__text" id="sum-translation" aria-labelledby="sum-translate" hidden>
+      <div id="sum-translation-plan" hidden>
+        <h2 id="sum-plan-title"></h2>
+        <p id="sum-plan-detail"></p>
+        <p id="sum-plan-privacy"></p>
+        <div class="ea-translation__choices">
+          <button class="ea-btn ea-btn--primary" type="button" id="sum-translate-start" aria-describedby="sum-plan-detail sum-plan-privacy"></button>
+          <button class="ea-btn ea-btn--secondary" type="button" id="sum-translate-excerpt" aria-describedby="sum-plan-privacy"></button>
+        </div>
+      </div>
+      <div id="sum-translation-loading" class="ea-skeleton" aria-hidden="true" hidden>
+        <div class="ea-skeleton__line"></div>
+        <div class="ea-skeleton__line"></div>
+        <div class="ea-skeleton__line"></div>
+      </div>
       <div id="sum-translation-note" role="status" hidden></div>
-      <p id="sum-translation-text" aria-live="polite" dir="auto"></p>
+      <p id="sum-translation-text" dir="auto"></p>
     </section>
 
     <section id="reply-panel" aria-labelledby="reply-tab" hidden>
@@ -113,7 +127,7 @@
     </section>
   </main>
 
-  <footer class="ea-sum__foot">
+  <footer class="ea-sum__foot" id="sum-footer">
     <button class="ea-btn ea-btn--secondary ea-sum__copy" id="sum-copy" disabled>
       <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
         <rect x="5" y="5" width="9" height="9" rx="1.5"/>
@@ -121,7 +135,18 @@
       </svg>
       <span id="sum-copy-label" aria-live="polite"></span>
     </button>
-    <button class="ea-btn ea-btn--secondary" type="button" id="sum-translate-again" hidden></button>
+    <div class="ea-translation__actions" id="sum-translation-actions" hidden>
+      <div id="sum-translation-feedback" hidden>
+        <div id="sum-translation-status" role="status" aria-live="polite" aria-atomic="true"></div>
+        <button id="sum-translate-review" type="button" aria-describedby="sum-translation-note" hidden></button>
+        <progress id="sum-translation-progress" aria-labelledby="sum-translation-status" hidden></progress>
+      </div>
+      <button class="ea-btn ea-btn--secondary" type="button" id="sum-translate-back" hidden></button>
+      <button class="ea-btn ea-btn--secondary" type="button" id="sum-translate-cancel" hidden></button>
+      <button class="ea-btn ea-btn--secondary" type="button" id="sum-translate-again" hidden></button>
+      <button class="ea-btn ea-btn--secondary" type="button" id="sum-translate-retry" hidden></button>
+      <button class="ea-btn ea-btn--primary" type="button" id="sum-translate-resume" hidden></button>
+    </div>
     <div class="ea-reply__actions" id="reply-actions" hidden>
       <button class="ea-btn ea-btn--primary" type="button" id="reply-generate"></button>
       <button class="ea-btn ea-btn--secondary" type="button" id="reply-copy" hidden></button>

@@ -1,9 +1,9 @@
-import { DEFAULTS, SYSTEM_PROMPT_TRANSLATE, providerSettings } from '../core/config.js';
+import { DEFAULTS, providerSettings } from '../core/config.js';
 import { accessFor, isLoopbackHost } from '../core/automation.js';
 import { findEmailParts } from '../core/analysis.js';
 import { tagsFromAnalysis } from '../core/processor.js';
 import { buildSummaryPrompt, summaryBody, SUMMARY_BODY_CHAR_LIMIT } from '../core/summary.js';
-import { prepareTranslation } from '../core/translation.js';
+import { createTranslationView } from './translation.js';
 import { PROVIDER_ENGINES } from '../providers/index.js';
 import { getLanguage, LANGUAGES, t } from '../core/i18n.js';
 import { icons } from '../ui/icons.js';
@@ -20,15 +20,13 @@ let session = null;
 let copyTimer;
 let currentLang = 'en';
 let sourceNote = '';
-let translatedLanguage = '';
-let missingZones = [];
-let translating = false;
 let view = 'overview';
 const views = {
   overview: ['sum-overview-btn', 'sum-overview'],
   translation: ['sum-translate', 'sum-translation'],
   reply: ['reply-tab', 'reply-panel']
 };
+const translation = createTranslationView(() => ({ session, language: currentLang }), updateBusy);
 const reply = createReplyView(Number(messageId), () => ({ session, body: emailBody }));
 globalThis.addEventListener?.('pagehide', () => session?.controller.abort(), { once: true });
 
@@ -86,29 +84,32 @@ async function readSession() {
     async check() {
       if (!await canSend()) throw new Error(t('summaryChanged'));
     },
-    request(timeoutMs) {
-      return { ...settings, requestGuard: { canSend, signal, timeoutMs } };
+    request(timeoutMs, cancel) {
+      const requestSignal = cancel ? AbortSignal.any([signal, cancel]) : signal;
+      return { ...settings, requestGuard: { canSend, signal: requestSignal, timeoutMs } };
     }
   };
+}
+
+function updateBusy() {
+  const busy = view === 'overview' ? $('sum-body').dataset.phase === 'loading'
+    : view === 'translation' && translation.busy();
+  $('sum-body').setAttribute('aria-busy', String(busy));
 }
 
 function updateViews() {
   const hasBody = !!emailBody.trim();
   // A failed retry can lose access to the model or message. Keep any
   // existing draft reachable for editing and copying, even in that case.
-  const showTools = hasBody || reply.hasDraft();
+  const showTools = hasBody || translation.available() || reply.hasDraft();
   $('sum-title').hidden = showTools;
   $('sum-tools').hidden = !showTools;
-  $('sum-translate-block').hidden = !hasBody;
+  $('sum-translate-block').hidden = !translation.available();
+  $('reply-tab').hidden = !hasBody && !reply.hasDraft();
   $('sum-source-note').textContent = sourceNote ? t(sourceNote) : '';
-  $('sum-source-note').hidden = !sourceNote;
+  $('sum-source-note').hidden = !sourceNote || view === 'translation';
   $('sum-loading-hint').textContent = t(session?.local ? 'summaryLocalLoading' : 'summaryLoadingHint');
-  const note = $('sum-translation-note');
-  note.hidden = !missingZones.length;
-  note.textContent = note.hidden ? '' : t('translationCheckZones', {
-    zones: missingZones.slice(0, 3).join(currentLang === 'zh-CN' ? '、' : ', ')
-  });
-  $('sum-translate').textContent = t(sourceNote === 'summaryShortened' ? 'translateExcerpt' : 'translateBtn');
+  $('sum-translate').textContent = t('translateBtn');
   for (const [name, [button, panel]] of Object.entries(views)) {
     $(button).setAttribute('aria-pressed', String(name === view));
     $(panel).hidden = name !== view;
@@ -116,12 +117,8 @@ function updateViews() {
   const label = showTools ? views[view][0] : 'sum-title';
   document.title = $(label).textContent;
   $('sum-body').setAttribute('aria-labelledby', label);
-  const busy = view === 'overview' ? $('sum-body').dataset.phase === 'loading'
-    : view === 'translation' && translating;
-  $('sum-body').setAttribute('aria-busy', String(busy));
   $('sum-copy').hidden = view !== 'overview';
-  $('sum-translate-again').hidden = view !== 'translation';
-  $('sum-translate-again').disabled = translating;
+  translation.update();
   reply.update();
 }
 
@@ -142,7 +139,6 @@ function applyTexts() {
   $('sum-settings').textContent = t('openSettings');
   $('sum-tags-title').textContent = t('suggestedTags');
   if (!copyTimer) $('sum-copy-label').textContent = t('copySummary');
-  $('sum-translate-again').textContent = t('translateAgain');
   $('sum-close').setAttribute('aria-label', t('close'));
   reply.applyTexts();
   updateViews();
@@ -261,62 +257,26 @@ function renderSuccess() {
   setPhase('success');
 }
 
-async function doTranslate(refresh = false) {
-  if (!emailBody.trim() || !session) return;
-  showView('translation');
-  if (translating || (!refresh && translatedLanguage === currentLang)) return;
-  const run = session;
-  const language = currentLang;
-  const text = $('sum-translation-text');
-  translatedLanguage = '';
-  missingZones = [];
-  translating = true;
-  $('sum-body').scrollTop = 0;
-  text.textContent = t('translating');
-  updateViews();
-  try {
-    await run.check();
-    const translation = prepareTranslation(emailBody, language);
-    const result = await run.engine.summarize(run.request(120000), translation.prompt, SYSTEM_PROMPT_TRANSLATE);
-    await run.check();
-    if (run !== session) return;
-    if (typeof result !== 'string' || !result.trim()) {
-      text.textContent = t('translationEmpty');
-      return;
-    }
-    missingZones = translation.missingZones(result);
-    text.textContent = result;
-    translatedLanguage = language;
-  } catch {
-    if (run === session) text.textContent = t(run.controller.signal.aborted ? 'translationChanged' : 'translateFailed');
-  } finally {
-    if (run === session) {
-      translating = false;
-      updateViews();
-    }
-  }
-}
-
 async function runSummary() {
   session?.controller.abort();
   session = null;
   emailBody = '';
   sourceNote = '';
-  translatedLanguage = '';
-  missingZones = [];
-  translating = false;
-  $('sum-translation-text').textContent = '';
+  translation.reset();
   showView('overview');
   setPhase('loading');
 
   try {
     session = await readSession();
+    session.controller.signal.addEventListener('abort', translation.update, { once: true });
     const { engine, settings } = session;
     const full = await messenger.messages.getFull(Number(messageId));
     showHeader(full.headers.subject?.[0], full.headers.from?.[0]);
-    const { body, attachments } = findEmailParts(full.parts);
+    const { body, attachments, readTranslation } = findEmailParts(full.parts, { singleMessage: true });
+    translation.reset(readTranslation);
     emailBody = summaryBody(body);
-    sourceNote = !body.trim() ? 'summaryNoBody' : body.length > SUMMARY_BODY_CHAR_LIMIT ? 'summaryShortened' : '';
+    if (!body.trim()) sourceNote = readTranslation ? 'summaryTranslationOnly' : 'summaryNoBody';
+    else if (body.length > SUMMARY_BODY_CHAR_LIMIT) sourceNote = 'summaryShortened';
     // The original body is enough for both tools, even if the summary fails.
     updateViews();
     customTags = settings.customTags;
@@ -359,8 +319,11 @@ $('sum-retry').addEventListener('click', () => {
   if (!$('sum-retry').disabled) return runSummary();
 });
 $('sum-overview-btn').addEventListener('click', () => showView('overview'));
-$('sum-translate').addEventListener('click', () => doTranslate());
-$('sum-translate-again').addEventListener('click', () => doTranslate(true));
+$('sum-translate').addEventListener('click', () => {
+  if (!translation.available()) return;
+  showView('translation');
+  return translation.open();
+});
 $('reply-tab').addEventListener('click', () => {
   if (emailBody.trim() || reply.hasDraft()) showView('reply');
 });

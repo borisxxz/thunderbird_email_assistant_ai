@@ -6,6 +6,8 @@ import { REPLY_SYSTEM } from '../src/core/reply.js';
 function element() {
   return {
     style: {}, dataset: {}, children: [], attrs: {}, events: {},
+    set textContent(text) { this.text = text; this.children = []; },
+    get textContent() { return (this.text || '') + this.children.map(node => node.textContent).join(''); },
     classList: { add() {}, remove() {}, toggle() {} },
     value: '', disabled: false, hidden: false, focus() {}, scrollIntoView() {},
     addEventListener(key, fn) { this.events[key] = fn; },
@@ -16,7 +18,7 @@ function element() {
   };
 }
 
-async function fixture(t, { body = 'message', summary = 'summary', initial, onSummary, onAnalyze, onRead, pending = false } = {}) {
+async function fixture(t, { body = 'message', parts, summary = 'summary', initial, onSummary, onAnalyze, onRead, pending = false } = {}) {
   const nodes = {};
   const get = key => nodes[key] ??= element();
   get('reply-tone').value = 'concise';
@@ -49,7 +51,7 @@ async function fixture(t, { body = 'message', summary = 'summary', initial, onSu
       } }
     },
     messages: {
-      getFull: async () => ({ headers: { subject: ['Fixture'] }, parts: [{ contentType: 'text/plain', body }] }),
+      getFull: async () => ({ headers: { subject: ['Fixture'] }, parts: parts || [{ contentType: 'text/plain', body }] }),
       tags: { list: async () => [{ key: 'work_ai', tag: 'Work' }, { key: 'bill_ai', tag: 'Bill' }] },
       get: async () => ({ subject: 'Fixture', author: 'Sender <qa@example.invalid>', tags: writes.at(-1)?.tags || ['manual'] }),
       update: async (id, changes) => { writes.push({ id, ...changes }); }
@@ -59,7 +61,7 @@ async function fixture(t, { body = 'message', summary = 'summary', initial, onSu
   const engine = PROVIDER_ENGINES[state.provider];
   const summarize = t.mock.method(engine, 'summarize', async (settings, prompt) => {
     prompts.push(prompt);
-    if (onSummary) return onSummary({ state, settings, watches, step: prompts.length });
+    if (onSummary) return onSummary({ state, settings, prompt, watches, step: prompts.length });
     return prompts.length === 1 ? summary : 'translated';
   });
   const analyze = t.mock.method(engine, 'analyze', async () =>
@@ -76,19 +78,360 @@ async function fixture(t, { body = 'message', summary = 'summary', initial, onSu
   return { get, state, prompts, reads, watches, analyze, summarize, writes, messenger, chip: get('sum-chips').children[0], complete };
 }
 
-test('summary displays plain text and bounds the summary, suggestions and translation inputs', async t => {
+function longText() {
+  return Array.from({ length: 7 }, (_, n) => 'Part ' + (n + 1) + ': ' + 'x'.repeat(3570) +
+    (n === 6 ? ' Tail 14:30 Beijing time.' : '')).join('\n\n');
+}
+
+function translationPart(prompt) {
+  return Number(prompt.match(/--- EMAIL START ---\nPart (\d+):/)[1]);
+}
+
+test('a long message requests consent before any translation, and the whole body is sent exactly once', async t => {
+  const body = longText();
+  const { get, prompts, analyze, summarize } = await fixture(t, {
+    parts: [
+      { contentType: 'text/plain', body },
+      { contentType: 'text/plain', name: 'private.txt', body: 'attachment text' }
+    ],
+    onSummary: ({ step, prompt }) => step === 1 ? 'summary only' : '<b>result ' + translationPart(prompt) + '</b>'
+  });
+  const click = id => get(id).events.click();
+  const output = get('sum-translation-text');
+  await click('sum-translate-start');
+  await click('sum-translate');
+  await click('sum-translate');
+  await click('reply-tab');
+  await click('sum-translate');
+  assert.equal(prompts.length, 1);
+  assert.equal(get('sum-translation-plan').hidden, false);
+  assert.match(get('sum-plan-detail').textContent, /7 parts.*credits/);
+  assert.match(get('sum-translate-start').textContent, /7 requests/);
+  assert.doesNotMatch(prompts[0], /Tail|attachment text/);
+  assert.doesNotMatch(analyze.mock.calls[0].arguments[1].body, /Tail|attachment text/);
+  await Promise.all([click('sum-translate-start'), click('sum-translate-start'), click('sum-translate-excerpt')]);
+  assert.equal(prompts.length, 8);
+  const sections = prompts.slice(1).map(prompt => {
+    assert.doesNotMatch(prompt, /attachment text|private\.txt|summary only|Fixture|truncated/);
+    return prompt.split('--- EMAIL START ---\n')[1].split('\n--- EMAIL END ---')[0];
+  });
+  assert.equal(sections.join('\n\n'), body);
+  assert.equal(output.textContent, sections.map((_, i) => '<b>result ' + (i + 1) + '</b>').join('\n\n'));
+  assert.match(get('sum-translation-note').textContent, /Beijing time/);
+  assert.equal(get('sum-translation-progress').hidden, true);
+  assert.equal(get('sum-body').attrs['aria-busy'], 'false');
+  assert.equal(get('sum-translate-again').hidden, false);
+  assert.ok(summarize.mock.calls.slice(1).every(c => c.arguments[0].requestGuard.timeoutMs === 120000));
+  await click('sum-overview-btn');
+  await click('sum-translate');
+  await click('sum-translate-again');
+  assert.equal(get('sum-translation-plan').hidden, false);
+  await click('sum-translate-back');
+  await click('sum-translate-start');
+  await click('sum-translate-retry');
+  assert.equal(prompts.length, 8);
+  assert.match(output.textContent, /result 7/);
+});
+
+test('failed and empty parts stay in place and retry never sends successful text', async t => {
+  const seen = [];
+  const { get } = await fixture(t, { body: longText(), onSummary({ prompt, step }) {
+    if (step === 1) return 'ok';
+    const n = translationPart(prompt);
+    seen.push(n);
+    if (seen.length <= 7 && n === 3) throw new Error('private diagnostic');
+    if (seen.length <= 7 && n === 7) return ' ';
+    return n === 7 ? '7 Beijing time' : String(n);
+  } });
+  const click = id => get(id).events.click();
+  const output = get('sum-translation-text');
+  await click('sum-translate');
+  await click('sum-translate-start');
+  assert.deepEqual(seen, [1, 2, 3, 4, 5, 6, 7]);
+  assert.match(output.textContent, /Part 3 could not.*4.*Part 7 could not/s);
+  assert.doesNotMatch(output.textContent, /private diagnostic/);
+  assert.equal(get('sum-translate-again').hidden, true);
+  assert.match(get('sum-translate-retry').textContent, /2/);
+  await click('reply-tab');
+  await click('sum-translate');
+  await Promise.all([click('sum-translate-retry'), click('sum-translate-retry')]);
+  assert.deepEqual(seen, [1, 2, 3, 4, 5, 6, 7, 3, 7]);
+  assert.equal(output.textContent, '1\n\n2\n\n3\n\n4\n\n5\n\n6\n\n7 Beijing time');
+  assert.equal(get('sum-translate-retry').hidden, true);
+  assert.equal(get('sum-translation-note').hidden, true);
+});
+
+test('cancel and resume stop just translation, keep earlier parts and ignore an old completion', async t => {
+  const late = Promise.withResolvers();
+  const seen = [];
+  const { get, summarize } = await fixture(t, { body: longText(), onSummary({ prompt, step }) {
+    if (step === 1) return 'ok';
+    const n = translationPart(prompt);
+    seen.push(n);
+    if (step === 3) return late.promise;
+    return 'ok ' + n;
+  } });
+  const click = id => get(id).events.click();
+  await click('sum-translate');
+  const first = click('sum-translate-start');
+  await new Promise(resolve => setImmediate(resolve));
+  const progress = get('sum-translation-progress');
+  assert.deepEqual(seen, [1, 2]);
+  assert.equal(progress.max, 7);
+  assert.equal(progress.value, 1);
+  assert.equal(progress.hidden, false);
+  assert.equal(get('sum-body').attrs['aria-busy'], 'true');
+  await click('sum-translate-cancel');
+  assert.equal(summarize.mock.calls[2].arguments[0].requestGuard.signal.aborted, true);
+  assert.equal(summarize.mock.calls[0].arguments[0].requestGuard.signal.aborted, false);
+  assert.equal(get('sum-body').attrs['aria-busy'], 'false');
+  assert.equal(progress.hidden, true);
+  assert.equal(get('sum-translate-resume').hidden, false);
+  await click('reply-tab');
+  await click('sum-translate');
+  assert.deepEqual(seen, [1, 2]);
+  await click('sum-translate-resume');
+  late.resolve('stale data');
+  await first;
+  assert.deepEqual(seen, [1, 2, 2, 3, 4, 5, 6, 7]);
+  assert.equal(get('sum-translation-text').textContent, 'ok 1\n\nok 2\n\nok 3\n\nok 4\n\nok 5\n\nok 6\n\nok 7');
+});
+
+for (const event of ['permission', 'provider', 'new port', 'language']) {
+  test(event + ' changes never mix or leak the remaining segments', async t => {
+    const pending = Promise.withResolvers();
+    const { get, prompts, state, watches, summarize } = await fixture(t, { body: longText(), onSummary({ step }) {
+      if (step === 3) return pending.promise;
+      return step > 3 ? 'fresh' : 'original';
+    } });
+    const click = id => get(id).events.click();
+    await click('sum-translate');
+    const promise = click('sum-translate-start');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(prompts.length, 3);
+    if (event === 'permission') watches.removed({ origins: ['https://example.invalid/*'] });
+    if (event === 'new port') state.customBaseUrl += ':7890';
+    if (event === 'provider') watches.changed({ provider: { oldValue: 'custom', newValue: 'ollama' } }, 'local');
+    if (event === 'language') watches.changed({ language: { newValue: 'zh-CN' } }, 'local');
+    pending.resolve('stale response');
+    await promise;
+    assert.equal(get('sum-translate-cancel').hidden, true);
+    assert.equal(summarize.mock.calls[2].arguments[0].requestGuard.signal.aborted, true);
+    await click('sum-translate-resume');
+    await click('sum-translate-retry');
+    await click('sum-translate');
+    assert.equal(prompts.length, 3);
+    assert.doesNotMatch(get('sum-translation-text').textContent, /stale response/);
+    if (event === 'language') {
+      assert.equal(get('sum-translation-plan').hidden, false);
+      await click('sum-translate-start');
+      assert.equal(prompts.length, 10);
+      assert.ok(prompts.slice(3).every(p => p.includes('Simplified Chinese')));
+      assert.doesNotMatch(get('sum-translation-text').textContent, /original/);
+    } else {
+      assert.match(get('sum-translation-status').textContent, /access changed/);
+      assert.equal(get('sum-translate-resume').hidden, true);
+      await click('sum-translate-start');
+      assert.equal(prompts.length, 3);
+    }
+  });
+}
+
+test('exactly 24,000 characters keep single-click translation and a short job can be stopped independently', async t => {
+  const pending = Promise.withResolvers();
+  const { get, prompts, summarize } = await fixture(t, { body: 'x'.repeat(24000), onSummary({ step }) {
+    return step === 2 ? pending.promise : 'ok';
+  } });
+  const click = id => get(id).events.click();
+  const task = click('sum-translate');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(get('sum-translation-plan').hidden, true);
+  assert.equal(get('sum-translate-cancel').hidden, false);
+  await click('sum-translate-cancel');
+  assert.equal(summarize.mock.calls[1].arguments[0].requestGuard.signal.aborted, true);
+  await click('reply-tab');
+  await click('reply-generate');
+  assert.equal(get('reply-draft').value, 'ok');
+  await click('sum-translate');
+  assert.equal(prompts.length, 3);
+  assert.match(get('sum-translation-text').textContent, /cancelled/);
+  await click('sum-translate-again');
+  pending.resolve('late');
+  await task;
+  assert.equal(get('sum-translation-text').textContent, 'ok');
+  assert.equal(prompts.length, 4);
+});
+
+test('a blank excerpt is never sent and cancelling before the first part leaves a readable state', async t => {
+  const late = Promise.withResolvers();
+  const { get, prompts } = await fixture(t, {
+    body: ' '.repeat(24000) + 'Visible text',
+    onSummary: ({ step }) => step === 2 ? late.promise : 'done'
+  });
+  const click = id => get(id).events.click();
+  await click('sum-translate');
+  assert.match(get('sum-translate-start').textContent, /1 request$/);
+  assert.equal(get('sum-translate-excerpt').hidden, true);
+  await click('sum-translate-excerpt');
+  assert.equal(prompts.length, 1);
+  const first = click('sum-translate-start');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(prompts[1], /--- EMAIL START ---\nVisible text\n--- EMAIL END ---/);
+  await click('sum-translate-cancel');
+  assert.match(get('sum-translation-text').textContent, /cancelled/);
+  await click('sum-translate-resume');
+  late.resolve('old');
+  await first;
+  assert.equal(prompts.length, 3);
+  assert.equal(get('sum-translation-text').textContent.trim(), 'done');
+});
+
+test('an excerpt never ends in a partial Unicode character', async t => {
+  const { get, prompts } = await fixture(t, { body: 'a'.repeat(23999) + '🌲end' });
+  await get('sum-translate').events.click();
+  await get('sum-translate-excerpt').events.click();
+  assert.ok(prompts[1].endsWith('\n' + 'a'.repeat(23999) + '\n--- EMAIL END ---'));
+});
+
+test('a cancelled run keeps failed parts separate from unsent parts', async t => {
+  const wait = Promise.withResolvers();
+  const seen = [];
+  const { get } = await fixture(t, { body: longText(), onSummary({ step, prompt }) {
+    if (step === 1) return 'summary';
+    const n = translationPart(prompt);
+    seen.push(n);
+    if (step === 3) throw new Error('first attempt');
+    if (step === 4) return wait.promise;
+    return 'ok ' + n;
+  } });
+  const click = id => get(id).events.click();
+  await click('sum-translate');
+  const first = click('sum-translate-start');
+  await new Promise(resolve => setImmediate(resolve));
+  await click('sum-translate-cancel');
+  assert.deepEqual(seen, [1, 2, 3]);
+  assert.equal(get('sum-translate-resume').hidden, false);
+  assert.equal(get('sum-translate-retry').hidden, false);
+  await click('sum-translate-retry');
+  assert.deepEqual(seen, [1, 2, 3, 2]);
+  assert.equal(get('sum-translate-resume').hidden, false);
+  assert.equal(get('sum-translate-retry').hidden, true);
+  await click('sum-translate-resume');
+  wait.reject(new Error('late failure'));
+  await first;
+  assert.deepEqual(seen, [1, 2, 3, 2, 3, 4, 5, 6, 7]);
+  assert.equal(get('sum-translation-text').textContent, 'ok 1\n\nok 2\n\nok 3\n\nok 4\n\nok 5\n\nok 6\n\nok 7');
+});
+
+test('an image-only message omits embedded data from the summary and disables translation', async t => {
+  const { get, prompts } = await fixture(t, {
+    parts: [{ contentType: 'text/html', body: '<p><img src="data:image/png;base64,TEST-IMAGE"></p>' }]
+  });
+  await get('sum-translate').events.click();
+  assert.equal(prompts.length, 1);
+  assert.doesNotMatch(prompts[0], /TEST-IMAGE|data:image/);
+  assert.equal(get('sum-translate-block').hidden, true);
+});
+
+test('the message tools keep visible labels and ordinary web links while excluding embedded files', async t => {
+  const { get, prompts, analyze } = await fixture(t, {
+    parts: [
+      { contentType: 'text/html', body:
+        '<img src="data:image/png;base64,EXCLUDED" alt="Chart"><p>Read <a href="https://example.invalid/plan">plan</a>.</p>' +
+        '<a href="cid:EXCLUDED">Document</a><a href="data:application/pdf;base64,EXCLUDED">Download</a>' },
+      { contentType: 'message/rfc822', name: 'attachment.eml', parts: [{ contentType: 'text/plain', body: 'EXCLUDED' }] }
+    ]
+  });
+  await get('sum-translate').events.click();
+  await get('reply-tab').events.click();
+  await get('reply-generate').events.click();
+  assert.equal(prompts.length, 3);
+  for (const text of [...prompts, analyze.mock.calls[0].arguments[1].body]) {
+    assert.match(text, /Chart/);
+    assert.match(text, /https:\/\/example.invalid\/plan/);
+    assert.doesNotMatch(text, /EXCLUDED|data:image/);
+  }
+  assert.doesNotMatch(prompts.slice(1).join(''), /attachment\.eml/);
+});
+
+test('review moves between the affected parts in message order after retry, without resending text', async t => {
+  const body = longText().replace('Part 2:', 'Part 2: https://example.invalid/review');
+  let failed = false;
+  const { get, prompts } = await fixture(t, { body, onSummary({ step, prompt }) {
+    if (step === 1) return 'summary';
+    if (translationPart(prompt) === 2 && !failed) {
+      failed = true;
+      return '';
+    }
+    return 'result ' + translationPart(prompt);
+  } });
+  const click = id => get(id).events.click();
+  const review = get('sum-translate-review');
+  assert.equal(review.hidden, true);
+  await click('sum-translate');
+  await click('sum-translate-start');
+  assert.match(review.textContent, /^Review part 7$/);
+  await click('sum-translate-retry');
+  assert.equal(review.hidden, false);
+  const positions = [];
+  const next = get('sum-translation-text').children;
+  next.forEach((node, i) => {
+    node.focus = () => positions.push('focus ' + (i + 1));
+    node.scrollIntoView = () => positions.push('scroll ' + (i + 1));
+  });
+  assert.match(review.textContent, /Review part 2.*1\/2/);
+  await click('sum-translate-review');
+  assert.match(review.textContent, /Review part 7.*2\/2/);
+  await click('sum-translate-review');
+  assert.deepEqual(positions, ['focus 2', 'scroll 2', 'focus 7', 'scroll 7']);
+  assert.match(review.textContent, /Review part 2.*1\/2/);
+  await click('sum-translate-again');
+  assert.equal(review.hidden, true);
+  await click('sum-translate-review');
+  assert.equal(positions.length, 4);
+  assert.equal(prompts.length, 9);
+});
+
+test('translation checks the layout and time zone locally and clears warnings on explicit refresh', async t => {
+  const html = '<table><tr><th>Qty</th><th>Time</th></tr><tr><td><p>73</p></td><td>14:30 UTC</td></tr></table>';
+  const { get, prompts } = await fixture(t, {
+    parts: [{ contentType: 'text/html', body: html }],
+    onSummary({ step }) { return ['summary', '14:30', '数量 | 时间\n73 | 14:30 UTC'][step - 1]; }
+  });
+  await get('sum-translate').events.click();
+  assert.match(prompts[1], /Qty \| Time\n73 \| 14:30 UTC/);
+  const note = get('sum-translation-note');
+  assert.match(note.textContent, /UTC/);
+  assert.match(note.textContent, /table columns/);
+  assert.equal(prompts.length, 2);
+  await get('sum-translate-again').events.click();
+  assert.equal(note.hidden, true);
+  assert.equal(get('sum-translation-text').textContent, '数量 | 时间\n73 | 14:30 UTC');
+});
+
+test('summary and suggestions stay bounded and translating an excerpt is one explicit request', async t => {
   const { get, prompts, analyze } = await fixture(t, { body: 'x'.repeat(32000) + 'omit-this Beijing time', summary: 'A\nB\n\n<script>unsafe</script>' });
   assert.equal(get('sum-body').dataset.phase, 'success');
   assert.equal(get('sum-body').attrs['aria-busy'], 'false');
   assert.match(get('sum-source-note').textContent, /24,000/);
-  assert.equal(get('sum-translate').textContent, 'Translate excerpt');
+  assert.equal(get('sum-translate').textContent, 'Translate');
   assert.deepEqual(get('sum-text').children.map(n => n.textContent), ['A\nB', '<script>unsafe</script>']);
   await get('sum-translate').events.click();
+  assert.equal(get('sum-translation-plan').hidden, false);
+  assert.equal(prompts.length, 1);
+  assert.match(get('sum-translate-excerpt').textContent, /24,000.*1 request/);
+  await get('sum-translate-excerpt').events.click();
   assert.equal(get('sum-translation-text').textContent, 'translated');
   assert.equal(get('sum-translation-note').hidden, true);
   assert.doesNotMatch(prompts[1], /Beijing time|北京时间/);
+  assert.ok(prompts[1].includes('x'.repeat(24000)));
+  assert.doesNotMatch(prompts[1], /omit-this|Fixture/);
+  await get('sum-translate-again').events.click();
+  assert.equal(get('sum-translation-plan').hidden, false);
+  await get('sum-translate-back').events.click();
+  assert.equal(get('sum-translation-text').textContent, 'translated');
   assert.equal(prompts.length, 2);
-  for (const text of [...prompts, analyze.mock.calls[0].arguments[1].body]) {
+  for (const text of [prompts[0], analyze.mock.calls[0].arguments[1].body]) {
     assert.ok(text.includes('x'.repeat(24000) + '\n…[truncated]'));
     assert.ok(!text.includes('omit-this'));
   }
