@@ -1,6 +1,16 @@
 // Release notes shown once after an upgrade. Add an entry for each version;
 // the changelog window reads the entry matching the running manifest version.
 export const CHANGELOG = {
+  '0.0.32': {
+    en: [
+      'Translate now asks the model to keep time zones. If a time zone the assistant recognizes is missing from the translation, a reminder asks you to check the original.',
+      'AI Summary waits up to two minutes for a model on this computer to load and respond. If it times out, check the service and try again. Other hosts still have one minute.'
+    ],
+    'zh-CN': [
+      '「全文翻译」会要求模型保留时区。如果译文中缺少助手识别到的时区，窗口会提醒你对照原文核实时间。',
+      '使用本机模型时，单封邮件的「AI 摘要」最长等待两分钟，给模型留出加载时间。超时后可检查服务再重试。其他主机仍为一分钟。'
+    ]
+  },
   '0.0.31': {
     en: [
       'Open AI Mail Assistant in a message and choose Smart reply. Pick a tone and language, add instructions if needed, then select Generate draft.',

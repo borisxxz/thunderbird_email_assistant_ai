@@ -3,7 +3,7 @@
 English | **[中文](./README.md)**
 
 ![Thunderbird](https://img.shields.io/badge/Thunderbird-121%2B-%230F8FFF?logo=thunderbird&logoColor=white)
-![Version 0.0.31](https://img.shields.io/badge/version-0.0.31-indigo)
+![Source version 0.0.32](https://img.shields.io/badge/source-0.0.32-indigo)
 ![License](https://img.shields.io/badge/license-MIT-green)
 ![CI](https://img.shields.io/badge/CI-GitHub%20Actions%20%2B%20CNB-blue)
 
@@ -16,11 +16,18 @@ We moved this project to a clean repository to keep personal contact details in 
 - **Using Thunderbird?** Check for updates in Add-ons and Themes. If automatic updates fail, download the XPI for your original channel from [GitHub Releases](https://github.com/borisxxz/thunderbird_email_assistant_ai/releases) or [CNB Releases](https://cnb.cool/boris007/thunderbird_email_assistant_ai/-/releases) and install it over the existing add-on.
 - **Working with the source?** Save your local changes and make a fresh clone from [GitHub](https://github.com/borisxxz/thunderbird_email_assistant_ai) or [CNB](https://cnb.cool/boris007/thunderbird_email_assistant_ai). Reapply only the changes you need. Do not push old branches, tags or a mirror from a previous clone.
 
-## 0.0.31 upgrade guide
+## 0.0.32 upgrade guide
 
-Open a message and click **AI Mail Assistant** in its toolbar. **AI Summary**, **Translate** and **Smart reply** are now at the top of the window. Drafting and copying require no compose permission. The add-on never sends mail automatically.
+Check your channel’s release page for the latest available XPI. Upgrading from 0.0.31 requires no new permissions. If you installed a test build with the same version number, install the official XPI from the same channel over it once available.
 
-Upgrading from 0.0.30 keeps your settings and existing host grants. Use the same channel for manual upgrades. If you installed a 0.0.31 test build, install the official XPI from that channel over it.
+- **Translate** asks the model to keep time zones. The assistant checks common English and Chinese time zone names, abbreviations and UTC/GMT offsets on your computer. If a time zone appears to be missing, it asks you to check the original without rewriting the translation or retrying automatically. Always verify dates, times and their corresponding zones before scheduling a meeting.
+- **AI Summary** waits up to 120 seconds for a single message when the model uses `localhost`, `127.0.0.1` or `[::1]`. This gives the model time to load. Other hosts still have 60 seconds. If the request times out, check the model service and try again.
+
+### Upgrading from earlier versions
+
+Open a message and click **AI Mail Assistant** in its toolbar. Since 0.0.31, **AI Summary**, **Translate** and **Smart reply** appear at the top of the window. Drafting and copying require no compose permission. The add-on never sends mail automatically.
+
+Upgrading from 0.0.30 keeps your settings and existing host grants.
 
 Compared with `mcjkrs/thunderbird-email-ai-assistant` 1.0.3 (`f1c70e3`). Custom retains Chat Completions support. Automatic processing requires HTTPS or loopback HTTP. Redirects are blocked.
 

@@ -3,7 +3,7 @@
 **[English](./README.en.md)** | 中文
 
 ![Thunderbird](https://img.shields.io/badge/Thunderbird-121%2B-%230F8FFF?logo=thunderbird&logoColor=white)
-![版本 0.0.31](https://img.shields.io/badge/version-0.0.31-indigo)
+![源码版本 0.0.32](https://img.shields.io/badge/source-0.0.32-indigo)
 ![License](https://img.shields.io/badge/license-MIT-green)
 ![CI](https://img.shields.io/badge/CI-GitHub%20Actions%20%2B%20CNB-blue)
 
@@ -16,11 +16,18 @@
 - **使用 Thunderbird 的用户**可在「附加组件和主题」中检查更新。无需卸载。若自动更新失败，请从原渠道的 [GitHub 发布页](https://github.com/borisxxz/thunderbird_email_assistant_ai/releases) 或 [CNB 发布页](https://cnb.cool/boris007/thunderbird_email_assistant_ai/-/releases) 下载对应的 XPI，从文件覆盖安装。
 - **使用源码的用户**请先保存本地改动，再从 [GitHub](https://github.com/borisxxz/thunderbird_email_assistant_ai) 或 [CNB](https://cnb.cool/boris007/thunderbird_email_assistant_ai) 重新克隆。仅移入需要的改动，避免从旧副本推送历史分支、标签或镜像。
 
-## 0.0.31 升级须知
+## 0.0.32 升级须知
 
-升级后打开一封邮件，点击阅读工具栏的「AI 邮件助手」。窗口顶部现在有「AI 摘要」「全文翻译」「智能回复」。生成和复制草稿都无需撰写权限。助手不会自动发信。
+可安装的正式版本以原渠道的发布页为准。从 0.0.31 升级无需新增权限。若装过同版本的测试包，请在正式发布后从原渠道下载 XPI 覆盖安装。
 
-从 0.0.30 升级会保留已保存的设置和具体主机授权。手动安装请选择原渠道的 XPI。若曾安装 0.0.31 测试包，请从文件覆盖安装同渠道的正式包。
+- **全文翻译**会要求模型保留时区。助手会在本机比对常见中英文时区名称、缩写和 UTC/GMT 偏移。发现译文缺少时区时会提示你核对原文，不会改写译文或自动重试。即使没有提示，也请在安排会议前核对日期、时间和对应时区。
+- **单封邮件的 AI 摘要**在连接 `localhost`、`127.0.0.1` 或 `[::1]` 时最长等待 120 秒，给本机模型留出加载时间。其他主机仍为 60 秒。超时后请检查模型服务，再点击重试。
+
+### 从更早版本升级
+
+打开一封邮件，点击阅读工具栏的「AI 邮件助手」。从 0.0.31 起，窗口顶部有「AI 摘要」「全文翻译」「智能回复」。生成和复制草稿都无需撰写权限。助手不会自动发信。
+
+从 0.0.30 升级会保留已保存的设置和具体主机授权。
 
 以 `mcjkrs/thunderbird-email-ai-assistant` 1.0.3（`f1c70e3`）为基准。新邮件打标默认关闭。OpenAI 的旧 Chat Completions 接口可使用 Custom。自动处理仅允许 HTTPS 或回环 HTTP，不跟随重定向。
 
